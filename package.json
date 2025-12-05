@@ -1,0 +1,25 @@
+{
+  "name": "egg-business-pwa",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "deploy": "firebase deploy"
+  },
+  "dependencies": {
+    "firebase": "^10.12.0",
+    "chart.js": "^4.4.0",
+    "dexie": "^4.0.4",
+    "uuid": "^9.0.0",
+    "date-fns": "^3.0.0",
+    "html2pdf.js": "^0.10.2",
+    "papaparse": "^5.4.1",
+    "workbox-window": "^7.0.0"
+  },
+  "devDependencies": {
+    "vite": "^5.0.0",
+    "@vitejs/plugin-pwa": "^0.17.0"
+  }
+}
