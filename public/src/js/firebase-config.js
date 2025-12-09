@@ -1,13 +1,13 @@
 // Replace with your Firebase config
 const firebaseConfig = {
-    apiKey: "YOUR_API_KEY",
-    authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
-    projectId: "YOUR_PROJECT_ID",
-    storageBucket: "YOUR_PROJECT_ID.appspot.com",
-    messagingSenderId: "YOUR_SENDER_ID",
-    appId: "YOUR_APP_ID"
+  apiKey: "AIzaSyAjeaSl4jrniEkyzM0-VPJWIk-jePLTOMo",
+  authDomain: "eggbusinesspwa-a310d.firebaseapp.com",
+  projectId: "eggbusinesspwa-a310d",
+  storageBucket: "eggbusinesspwa-a310d.firebasestorage.app",
+  messagingSenderId: "392101222622",
+  appId: "1:392101222622:web:758b8523367495785a0a4f",
+  measurementId: "G-DBZM2N5PMW"
 };
-
 // Initialize Firebase
 firebase.initializeApp(firebaseConfig);
 
