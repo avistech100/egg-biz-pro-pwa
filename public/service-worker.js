@@ -1,12 +1,20 @@
-const CACHE_NAME = 'eggbiz-pro-v1';
+const CACHE_NAME = 'eggbiz-pro-v2';
 const urlsToCache = [
   '/',
   '/index.html',
-  '/src/js/app.js',
+  '/manifest.json',
+  '/src/js/firebase-config.js',
   '/src/js/auth.js',
   '/src/js/database.js',
   '/src/js/offline-sync.js',
   '/src/js/ui.js',
+  '/src/js/app.js',
+  '/src/js/modules/customers.js',
+  '/src/js/modules/debts.js',
+  '/src/js/modules/inventory.js',
+  '/src/js/modules/reports.js',
+  '/src/js/modules/settings.js',
+  '/src/js/modules/cash.js',
   'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css',
   'https://cdnjs.cloudflare.com/ajax/libs/toastr.js/latest/toastr.min.css',
   'https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Roboto:wght@300;400;500&display=swap'
@@ -20,40 +28,7 @@ self.addEventListener('install', event => {
         console.log('Opened cache');
         return cache.addAll(urlsToCache);
       })
-  );
-});
-
-// Fetch from cache or network
-self.addEventListener('fetch', event => {
-  event.respondWith(
-    caches.match(event.request)
-      .then(response => {
-        if (response) {
-          return response;
-        }
-        return fetch(event.request).then(
-          response => {
-            if(!response || response.status !== 200 || response.type !== 'basic') {
-              return response;
-            }
-            const responseToCache = response.clone();
-            caches.open(CACHE_NAME)
-              .then(cache => {
-                cache.put(event.request, responseToCache);
-              });
-            return response;
-          }
-        ).catch(() => {
-          // Return offline page or cached data
-          if (event.request.url.includes('/api/')) {
-            return new Response(JSON.stringify({ 
-              message: 'You are offline. Data will sync when back online.' 
-            }), {
-              headers: { 'Content-Type': 'application/json' }
-            });
-          }
-        });
-      })
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -69,7 +44,63 @@ self.addEventListener('activate', event => {
           }
         })
       );
-    })
+    }).then(() => self.clients.claim())
+  );
+});
+
+// Network-first strategy for dynamic content
+self.addEventListener('fetch', event => {
+  // Don't cache API calls - use network first
+  if (event.request.url.includes('/__/') || 
+      event.request.url.includes('firebase') ||
+      event.request.url.includes('gstatic')) {
+    event.respondWith(
+      fetch(event.request)
+        .catch(() => {
+          // If network fails and it's a Firebase request, return appropriate response
+          if (event.request.url.includes('firestore')) {
+            return new Response(JSON.stringify({
+              message: 'You are offline. Data will sync when back online.'
+            }), {
+              headers: { 'Content-Type': 'application/json' }
+            });
+          }
+          return caches.match(event.request);
+        })
+    );
+    return;
+  }
+
+  // Cache-first strategy for static assets
+  event.respondWith(
+    caches.match(event.request)
+      .then(response => {
+        if (response) {
+          return response;
+        }
+        
+        return fetch(event.request)
+          .then(response => {
+            // Don't cache if not successful
+            if (!response || response.status !== 200 || response.type !== 'basic') {
+              return response;
+            }
+            
+            const responseToCache = response.clone();
+            caches.open(CACHE_NAME)
+              .then(cache => {
+                cache.put(event.request, responseToCache);
+              });
+            
+            return response;
+          })
+          .catch(() => {
+            // Return offline page for HTML requests
+            if (event.request.headers.get('accept').includes('text/html')) {
+              return caches.match('/offline.html');
+            }
+          });
+      })
   );
 });
 
@@ -81,161 +112,38 @@ self.addEventListener('sync', event => {
 });
 
 async function syncOfflineData() {
-  const db = await openOfflineDatabase();
-  const offlineData = await db.getAll('offlineQueue');
-  
-  for (const data of offlineData) {
-    try {
-      await sendToServer(data);
-      await db.delete('offlineQueue', data.id);
-    } catch (error) {
-      console.error('Sync failed:', error);
-    }
-  }
-}
-
-function openOfflineDatabase() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('EggBizOfflineDB', 1);
+  try {
+    const db = await openOfflineDatabase();
+    const offlineData = await getAllFromIndexedDB(db, 'offlineQueue');
     
-    request.onupgradeneeded = event => {
-      const db = event.target.result;
-      if (!db.objectStoreNames.contains('offlineQueue')) {
-        db.createObjectStore('offlineQueue', { keyPath: 'id' });
+    for (const data of offlineData) {
+      try {
+        // Send to server (you would implement this based on your backend)
+        await sendToServer(data);
+        await deleteFromIndexedDB(db, 'offlineQueue', data.id);
+      } catch (error) {
+        console.error('Sync failed for item:', data.id, error);
       }
-    };
-    
-    request.onsuccess = event => resolve(event.target.result);
-    request.onerror = event => reject(event.target.error);
-  });
-}
-// Add these to the service worker
-
-// Cache strategies
-const CACHE_STRATEGIES = {
-  STATIC: 'static-v1',
-  DYNAMIC: 'dynamic-v1',
-  IMAGES: 'images-v1'
-};
-
-// Cache static assets
-const STATIC_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/src/js/app.js',
-  '/src/js/auth.js',
-  '/src/js/firebase-config.js',
-  // Add other critical assets
-];
-
-// Network-first strategy for API calls
-self.addEventListener('fetch', (event) => {
-  // API calls
-  if (event.request.url.includes('/api/')) {
-    event.respondWith(
-      fetch(event.request)
-        .then(response => {
-          // Cache successful responses
-          if (response.status === 200) {
-            const clone = response.clone();
-            caches.open(CACHE_STRATEGIES.DYNAMIC)
-              .then(cache => cache.put(event.request, clone));
-          }
-          return response;
-        })
-        .catch(() => {
-          // Return cached response if offline
-          return caches.match(event.request);
-        })
-    );
-    return;
-  }
-
-  // Images - Cache-first strategy
-  if (event.request.destination === 'image') {
-    event.respondWith(
-      caches.match(event.request)
-        .then(cachedResponse => {
-          if (cachedResponse) {
-            return cachedResponse;
-          }
-          return fetch(event.request)
-            .then(response => {
-              // Don't cache if not successful
-              if (!response || response.status !== 200) {
-                return response;
-              }
-              const responseToCache = response.clone();
-              caches.open(CACHE_STRATEGIES.IMAGES)
-                .then(cache => {
-                  cache.put(event.request, responseToCache);
-                });
-              return response;
-            })
-            .catch(error => {
-              console.error('Fetch failed:', error);
-              // Return placeholder image for offline
-              return caches.match('/src/images/placeholder.png');
-            });
-        })
-    );
-    return;
-  }
-
-  // Default: network-first strategy
-  event.respondWith(
-    fetch(event.request)
-      .then(response => {
-        // Cache successful responses
-        if (response.status === 200) {
-          const clone = response.clone();
-          caches.open(CACHE_STRATEGIES.DYNAMIC)
-            .then(cache => cache.put(event.request, clone));
-        }
-        return response;
-      })
-      .catch(() => {
-        // Return cached response if offline
-        return caches.match(event.request)
-          .then(cachedResponse => {
-            if (cachedResponse) {
-              return cachedResponse;
-            }
-            // Return offline page for HTML requests
-            if (event.request.headers.get('accept').includes('text/html')) {
-              return caches.match('/offline.html');
-            }
-          });
-      })
-  );
-});
-
-// Background sync for better offline support
-self.addEventListener('sync', (event) => {
-  if (event.tag === 'sync-data') {
-    event.waitUntil(syncData());
-  }
-});
-
-async function syncData() {
-  const db = await openIndexedDB();
-  const offlineData = await getAllFromIndexedDB(db, 'offlineQueue');
-  
-  for (const data of offlineData) {
-    try {
-      await sendToServer(data);
-      await deleteFromIndexedDB(db, 'offlineQueue', data.id);
-    } catch (error) {
-      console.error('Sync failed:', error);
     }
+    
+    // Notify clients that sync is complete
+    const clients = await self.clients.matchAll();
+    clients.forEach(client => {
+      client.postMessage({
+        type: 'SYNC_COMPLETE',
+        count: offlineData.length
+      });
+    });
+    
+  } catch (error) {
+    console.error('Sync failed:', error);
   }
 }
 
 // IndexedDB helper functions
-function openIndexedDB() {
+function openOfflineDatabase() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('EggBizDB', 2);
+    const request = indexedDB.open('EggBizOfflineDB', 1);
     
     request.onupgradeneeded = (event) => {
       const db = event.target.result;
@@ -276,3 +184,59 @@ function deleteFromIndexedDB(db, storeName, key) {
     request.onerror = () => reject(request.error);
   });
 }
+
+// Placeholder for sending data to server
+async function sendToServer(data) {
+  // Implement based on your backend
+  console.log('Sending to server:', data);
+  // Example: await fetch('/api/sync', { method: 'POST', body: JSON.stringify(data) });
+}
+
+// Push notification handling
+self.addEventListener('push', event => {
+  const options = {
+    body: event.data ? event.data.text() : 'New notification from EggBiz Pro',
+    icon: '/src/images/icons/icon-72x72.png',
+    badge: '/src/images/icons/icon-72x72.png',
+    vibrate: [100, 50, 100],
+    data: {
+      dateOfArrival: Date.now(),
+      primaryKey: 1
+    },
+    actions: [
+      {
+        action: 'explore',
+        title: 'View Details',
+        icon: '/src/images/icons/icon-72x72.png'
+      },
+      {
+        action: 'close',
+        title: 'Close',
+        icon: '/src/images/icons/icon-72x72.png'
+      }
+    ]
+  };
+
+  event.waitUntil(
+    self.registration.showNotification('EggBiz Pro', options)
+  );
+});
+
+self.addEventListener('notificationclick', event => {
+  console.log('Notification click received.');
+  event.notification.close();
+
+  event.waitUntil(
+    clients.matchAll({type: 'window', includeUncontrolled: true})
+      .then(windowClients => {
+        for (let client of windowClients) {
+          if (client.url === '/' && 'focus' in client) {
+            return client.focus();
+          }
+        }
+        if (clients.openWindow) {
+          return clients.openWindow('/');
+        }
+      })
+  );
+});

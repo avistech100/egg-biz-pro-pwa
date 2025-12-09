@@ -8,10 +8,10 @@ class DatabaseManager {
         // Define collections structure
         this.collections = {
             users: {
-                fields: ['name', 'email', 'role', 'branch', 'createdAt', 'active']
+                fields: ['name', 'email', 'role', 'branch', 'createdAt', 'active', 'lastLogin']
             },
             inventory: {
-                fields: ['eggType', 'crates', 'pieces', 'branch', 'lastUpdated', 'pricePerCrate']
+                fields: ['eggType', 'eggName', 'crates', 'pieces', 'pricePerCrate', 'branch', 'lastUpdated']
             },
             sales: {
                 fields: ['customerId', 'saleType', 'quantity', 'price', 'totalAmount', 
@@ -19,16 +19,27 @@ class DatabaseManager {
             },
             customers: {
                 fields: ['name', 'phone', 'email', 'address', 'totalPurchases', 
-                        'currentDebt', 'lastPurchase', 'branch', 'createdAt']
+                        'totalSpent', 'currentDebt', 'lastPurchase', 'branch', 'createdAt']
             },
             debts: {
-                fields: ['customerId', 'amount', 'dueDate', 'status', 'branch', 'createdAt']
+                fields: ['customerId', 'customerName', 'amount', 'dueDate', 'status', 'branch', 'createdAt']
             },
             expenses: {
-                fields: ['type', 'amount', 'description', 'branch', 'userId', 'timestamp']
+                fields: ['type', 'amount', 'description', 'paymentMethod', 'branch', 'userId', 'userName', 'timestamp']
+            },
+            cash: {
+                fields: ['cashAtHand', 'cashInAccount', 'branch', 'lastUpdated', 'lastReconciled']
+            },
+            cash_transactions: {
+                fields: ['type', 'amount', 'description', 'paymentMethod', 'branch', 
+                        'userId', 'userName', 'timestamp', 'beforeCashAtHand', 'beforeCashInAccount']
+            },
+            purchases: {
+                fields: ['eggType', 'crates', 'purchasePrice', 'sellingPrice', 'totalCost', 
+                        'paymentMethod', 'supplier', 'branch', 'userId', 'userName', 'timestamp']
             },
             activities: {
-                fields: ['userId', 'action', 'details', 'branch', 'timestamp']
+                fields: ['userId', 'userName', 'action', 'details', 'branch', 'timestamp']
             },
             alerts: {
                 fields: ['type', 'message', 'branch', 'priority', 'acknowledged', 'createdAt']
@@ -44,12 +55,12 @@ class DatabaseManager {
             }
             
             // Add branch if not present
-            if (!data.branch && authManager.userData) {
+            if (!data.branch && authManager && authManager.userData) {
                 data.branch = authManager.userData.branch || 'main';
             }
             
             // Add user info if not present
-            if (!data.userId && authManager.currentUser) {
+            if (!data.userId && authManager && authManager.currentUser) {
                 data.userId = authManager.currentUser.uid;
                 data.userName = authManager.userData.name;
             }
@@ -60,7 +71,7 @@ class DatabaseManager {
             console.error(`Error adding to ${collection}:`, error);
             
             // Store in offline queue
-            if (navigator.onLine) {
+            if (navigator.onLine && authManager) {
                 authManager.addToOfflineQueue(collection, data);
                 return { success: false, offline: true, error: error.message };
             }
@@ -140,71 +151,165 @@ class DatabaseManager {
     }
 
     // Inventory specific methods
-    async updateStock(eggType, cratesChange, piecesChange = 0) {
+    async updateStock(eggType, cratesChange, piecesChange = 0, branch = null) {
         try {
+            const targetBranch = branch || (authManager.userData.branch || 'main');
+            
             const inventoryRef = this.db.collection('inventory')
                 .where('eggType', '==', eggType)
-                .where('branch', '==', authManager.userData.branch || 'main')
+                .where('branch', '==', targetBranch)
                 .limit(1);
             
             const snapshot = await inventoryRef.get();
             
             if (snapshot.empty) {
                 // Create new inventory record
-                await this.db.collection('inventory').add({
+                return await this.addDocument('inventory', {
                     eggType: eggType,
+                    eggName: this.getEggTypeName(eggType),
                     crates: cratesChange,
                     pieces: piecesChange,
-                    branch: authManager.userData.branch || 'main',
-                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp(),
-                    pricePerCrate: 300 // Default price
+                    pricePerCrate: 300,
+                    branch: targetBranch,
+                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
                 });
             } else {
                 const doc = snapshot.docs[0];
                 const currentData = doc.data();
                 
-                await doc.ref.update({
-                    crates: currentData.crates + cratesChange,
-                    pieces: currentData.pieces + piecesChange,
+                const updateData = {
+                    crates: (currentData.crates || 0) + cratesChange,
+                    pieces: (currentData.pieces || 0) + piecesChange,
                     lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
-                });
+                };
+                
+                // Handle piece overflow
+                if (updateData.pieces >= 30) {
+                    updateData.crates += Math.floor(updateData.pieces / 30);
+                    updateData.pieces = updateData.pieces % 30;
+                }
+                
+                // Handle negative pieces
+                if (updateData.pieces < 0) {
+                    updateData.crates -= 1;
+                    updateData.pieces = 30 + updateData.pieces;
+                }
+                
+                await doc.ref.update(updateData);
+                return { success: true };
             }
-            
-            return { success: true };
         } catch (error) {
             console.error('Error updating stock:', error);
             return { success: false, error: error.message };
         }
     }
 
-    // Sales specific methods
-    async getDailySales(date) {
+    getEggTypeName(eggType) {
+        const names = {
+            standard: 'Standard Grade A',
+            premium: 'Premium Grade AA',
+            organic: 'Organic Free-range',
+            quail: 'Quail Eggs'
+        };
+        return names[eggType] || eggType;
+    }
+
+    // Cash specific methods
+    async getCashBalance(branch = null) {
         try {
-            const startOfDay = new Date(date);
-            startOfDay.setHours(0, 0, 0, 0);
+            const targetBranch = branch || (authManager.userData.branch || 'main');
+            const cashDoc = await this.db.collection('cash').doc(targetBranch).get();
             
-            const endOfDay = new Date(date);
-            endOfDay.setHours(23, 59, 59, 999);
+            if (cashDoc.exists) {
+                const data = cashDoc.data();
+                return { 
+                    success: true, 
+                    data: {
+                        cashAtHand: data.cashAtHand || 0,
+                        cashInAccount: data.cashInAccount || 0,
+                        totalCash: (data.cashAtHand || 0) + (data.cashInAccount || 0),
+                        lastUpdated: data.lastUpdated
+                    }
+                };
+            } else {
+                // Initialize cash record
+                await this.db.collection('cash').doc(targetBranch).set({
+                    cashAtHand: 0,
+                    cashInAccount: 0,
+                    branch: targetBranch,
+                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                
+                return { 
+                    success: true, 
+                    data: {
+                        cashAtHand: 0,
+                        cashInAccount: 0,
+                        totalCash: 0,
+                        lastUpdated: null
+                    }
+                };
+            }
+        } catch (error) {
+            console.error('Error getting cash balance:', error);
+            return { success: false, error: error.message };
+        }
+    }
+
+    // Sales specific methods
+    async getDailySales(date = null) {
+        try {
+            const targetDate = date ? new Date(date) : new Date();
+            targetDate.setHours(0, 0, 0, 0);
+            
+            const endDate = new Date(targetDate);
+            endDate.setHours(23, 59, 59, 999);
             
             const sales = await this.db.collection('sales')
-                .where('timestamp', '>=', startOfDay)
-                .where('timestamp', '<=', endOfDay)
+                .where('timestamp', '>=', targetDate)
+                .where('timestamp', '<=', endDate)
                 .where('branch', '==', authManager.userData.branch || 'main')
                 .get();
             
             let total = 0;
+            let cashSales = 0;
+            let bankSales = 0;
+            let creditSales = 0;
             const salesData = [];
             
             sales.forEach(doc => {
                 const data = doc.data();
                 total += data.totalAmount || 0;
+                
+                switch(data.paymentMethod) {
+                    case 'cash':
+                        cashSales += data.totalAmount || 0;
+                        break;
+                    case 'bank_transfer':
+                        bankSales += data.totalAmount || 0;
+                        break;
+                    case 'credit':
+                        creditSales += data.totalAmount || 0;
+                        break;
+                }
+                
                 salesData.push({
                     id: doc.id,
                     ...data
                 });
             });
             
-            return { success: true, total: total, sales: salesData };
+            return { 
+                success: true, 
+                data: {
+                    total: total,
+                    cashSales: cashSales,
+                    bankSales: bankSales,
+                    creditSales: creditSales,
+                    sales: salesData,
+                    count: salesData.length
+                }
+            };
         } catch (error) {
             console.error('Error getting daily sales:', error);
             return { success: false, error: error.message };
@@ -226,6 +331,9 @@ class DatabaseManager {
                 case 'monthly':
                     reportData = await this.generateMonthlyReport(startDate);
                     break;
+                case 'custom':
+                    reportData = await this.generateCustomReport(startDate, endDate);
+                    break;
                 default:
                     throw new Error('Invalid report type');
             }
@@ -240,28 +348,31 @@ class DatabaseManager {
     async generateDailyReport(date) {
         const sales = await this.getDailySales(date);
         const expenses = await this.getDailyExpenses(date);
+        const cash = await this.getCashBalance();
         
         return {
             date: date,
-            totalSales: sales.total || 0,
-            totalExpenses: expenses.total || 0,
-            netProfit: (sales.total || 0) - (expenses.total || 0),
-            salesCount: sales.sales?.length || 0,
-            expensesCount: expenses.expenses?.length || 0
+            totalSales: sales.data?.total || 0,
+            totalExpenses: expenses.data?.total || 0,
+            netProfit: (sales.data?.total || 0) - (expenses.data?.total || 0),
+            salesCount: sales.data?.count || 0,
+            expensesCount: expenses.data?.count || 0,
+            cashAtHand: cash.data?.cashAtHand || 0,
+            cashInAccount: cash.data?.cashInAccount || 0
         };
     }
 
     async getDailyExpenses(date) {
         try {
-            const startOfDay = new Date(date);
-            startOfDay.setHours(0, 0, 0, 0);
+            const targetDate = date ? new Date(date) : new Date();
+            targetDate.setHours(0, 0, 0, 0);
             
-            const endOfDay = new Date(date);
-            endOfDay.setHours(23, 59, 59, 999);
+            const endDate = new Date(targetDate);
+            endDate.setHours(23, 59, 59, 999);
             
             const expenses = await this.db.collection('expenses')
-                .where('timestamp', '>=', startOfDay)
-                .where('timestamp', '<=', endOfDay)
+                .where('timestamp', '>=', targetDate)
+                .where('timestamp', '<=', endDate)
                 .where('branch', '==', authManager.userData.branch || 'main')
                 .get();
             
@@ -277,7 +388,7 @@ class DatabaseManager {
                 });
             });
             
-            return { success: true, total: total, expenses: expensesData };
+            return { success: true, total: total, expenses: expensesData, count: expensesData.length };
         } catch (error) {
             console.error('Error getting daily expenses:', error);
             return { success: false, error: error.message };
@@ -285,12 +396,12 @@ class DatabaseManager {
     }
 
     // Backup methods
-    async exportData(format = 'json') {
+    async exportData(format = 'json', collections = null) {
         try {
-            const collections = Object.keys(this.collections);
+            const targetCollections = collections || Object.keys(this.collections);
             const exportData = {};
             
-            for (const collection of collections) {
+            for (const collection of targetCollections) {
                 const snapshot = await this.db.collection(collection)
                     .where('branch', '==', authManager.userData.branch || 'main')
                     .get();
@@ -344,7 +455,100 @@ class DatabaseManager {
         
         return csv;
     }
+
+    // Initialize database (first-time setup)
+    async initializeDatabase() {
+        try {
+            console.log('Initializing database...');
+            
+            // Create admin user if not exists
+            const adminEmail = 'admin@eggbiz.com';
+            const adminUsers = await this.db.collection('users')
+                .where('email', '==', adminEmail)
+                .get();
+            
+            if (adminUsers.empty) {
+                // Note: User creation in Firebase Auth should be done separately
+                // This just creates the Firestore document
+                console.log('Admin user will need to be created in Firebase Auth');
+            }
+            
+            // Initialize cash for all branches
+            const branches = ['main'];
+            for (const branch of branches) {
+                const cashRef = this.db.collection('cash').doc(branch);
+                const cashDoc = await cashRef.get();
+                
+                if (!cashDoc.exists) {
+                    await cashRef.set({
+                        cashAtHand: 0,
+                        cashInAccount: 0,
+                        branch: branch,
+                        lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+                }
+            }
+            
+            // Initialize default inventory items
+            const defaultInventory = [
+                {
+                    eggType: 'standard',
+                    eggName: 'Standard Grade A',
+                    crates: 100,
+                    pieces: 0,
+                    pricePerCrate: 300,
+                    branch: 'main',
+                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+                },
+                {
+                    eggType: 'premium',
+                    eggName: 'Premium Grade AA',
+                    crates: 50,
+                    pieces: 0,
+                    pricePerCrate: 350,
+                    branch: 'main',
+                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+                },
+                {
+                    eggType: 'organic',
+                    eggName: 'Organic Free-range',
+                    crates: 30,
+                    pieces: 0,
+                    pricePerCrate: 400,
+                    branch: 'main',
+                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+                }
+            ];
+            
+            for (const item of defaultInventory) {
+                const existing = await this.db.collection('inventory')
+                    .where('eggType', '==', item.eggType)
+                    .where('branch', '==', 'main')
+                    .get();
+                
+                if (existing.empty) {
+                    await this.db.collection('inventory').add(item);
+                }
+            }
+            
+            console.log('Database initialization completed');
+            return { success: true };
+            
+        } catch (error) {
+            console.error('Error initializing database:', error);
+            return { success: false, error: error.message };
+        }
+    }
 }
 
 // Initialize Database Manager
-const dbManager = new DatabaseManager();
+dbManager = new DatabaseManager();
+
+// Initialize database on first load
+if (authManager && authManager.userRole === 'admin') {
+    dbManager.initializeDatabase().then(result => {
+        if (result.success) {
+            console.log('Database ready');
+        }
+    });
+}

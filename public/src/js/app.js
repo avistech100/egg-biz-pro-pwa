@@ -9,6 +9,14 @@ class EggBusinessApp {
         this.initServiceWorker();
         this.initNotifications();
         this.checkAuthState();
+        
+        // Initialize toastr
+        toastr.options = {
+            positionClass: 'toast-top-right',
+            progressBar: true,
+            timeOut: 3000,
+            extendedTimeOut: 1000
+        };
     }
 
     initEventListeners() {
@@ -164,7 +172,7 @@ class EggBusinessApp {
                 authManager.showAddStockModal();
                 break;
             case 'admin':
-                authManager.showAddUserModal();
+                SettingsModule.showAddUserModal();
                 break;
             default:
                 authManager.showNewSaleModal();
@@ -247,6 +255,7 @@ class EggBusinessApp {
                     })
                     .catch(error => {
                         console.error('ServiceWorker registration failed:', error);
+                        toastr.error('Service worker registration failed. Some features may not work offline.');
                     });
             });
         }
@@ -256,7 +265,6 @@ class EggBusinessApp {
         if ('Notification' in window) {
             if (Notification.permission === 'default') {
                 // Don't request immediately, wait for user action
-                // You can request permission when user tries to enable notifications
             }
         }
     }
@@ -273,12 +281,4 @@ class EggBusinessApp {
 // Initialize the app when DOM is loaded
 document.addEventListener('DOMContentLoaded', () => {
     window.app = new EggBusinessApp();
-    
-    // Initialize toastr
-    toastr.options = {
-        positionClass: 'toast-top-right',
-        progressBar: true,
-        timeOut: 3000,
-        extendedTimeOut: 1000
-    };
 });

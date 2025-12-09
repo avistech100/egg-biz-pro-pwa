@@ -34,6 +34,12 @@ class AuthManager {
     async login(email, password) {
         try {
             const userCredential = await auth.signInWithEmailAndPassword(email, password);
+            
+            // Update last login
+            await db.collection('users').doc(userCredential.user.uid).update({
+                lastLogin: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            
             return { success: true, user: userCredential.user };
         } catch (error) {
             return { success: false, error: error.message };
@@ -57,8 +63,8 @@ class AuthManager {
                 lastLogin: firebase.firestore.FieldValue.serverTimestamp()
             });
 
-            // Create user-specific collections
-            await this.setupUserCollections(user.uid, role, branch);
+            // Initialize cash data for this user's branch
+            await this.initializeBranchCash(branch);
             
             return { success: true, user: user };
         } catch (error) {
@@ -66,28 +72,22 @@ class AuthManager {
         }
     }
 
-    async setupUserCollections(uid, role, branch) {
-        const batch = db.batch();
-        
-        // Create user settings
-        const settingsRef = db.collection('userSettings').doc(uid);
-        batch.set(settingsRef, {
-            theme: 'light',
-            notifications: true,
-            language: 'en',
-            createdAt: firebase.firestore.FieldValue.serverTimestamp()
-        });
-
-        // Create user activity log
-        const activityRef = db.collection('activities').doc();
-        batch.set(activityRef, {
-            userId: uid,
-            action: 'account_created',
-            timestamp: firebase.firestore.FieldValue.serverTimestamp(),
-            details: { role, branch }
-        });
-
-        await batch.commit();
+    async initializeBranchCash(branch) {
+        try {
+            const cashRef = db.collection('cash').doc(branch);
+            const cashDoc = await cashRef.get();
+            
+            if (!cashDoc.exists) {
+                await cashRef.set({
+                    cashAtHand: 0,
+                    cashInAccount: 0,
+                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp(),
+                    branch: branch
+                });
+            }
+        } catch (error) {
+            console.error('Error initializing cash:', error);
+        }
     }
 
     async logout() {
@@ -170,6 +170,7 @@ class AuthManager {
             { icon: 'fas fa-shopping-cart', text: 'Sales', module: 'sales', roles: ['admin', 'manager', 'sales'] },
             { icon: 'fas fa-users', text: 'Customers', module: 'customers', roles: ['admin', 'manager', 'sales'] },
             { icon: 'fas fa-box', text: 'Inventory', module: 'inventory', roles: ['admin', 'manager'] },
+            { icon: 'fas fa-money-bill-wave', text: 'Cash Management', module: 'cash', roles: ['admin', 'manager'] },
             { icon: 'fas fa-chart-line', text: 'Reports', module: 'reports', roles: ['admin', 'manager'] },
             { icon: 'fas fa-file-invoice-dollar', text: 'Debts', module: 'debts', roles: ['admin', 'manager', 'sales'] }
         ];
@@ -204,16 +205,19 @@ class AuthManager {
                 this.loadSalesModule();
                 break;
             case 'inventory':
-                this.loadInventoryModule();
+                InventoryModule.loadInventoryModule();
+                break;
+            case 'cash':
+                CashModule.loadCashModule();
                 break;
             case 'customers':
-                this.loadCustomersModule();
+                CustomersModule.loadCustomersModule();
                 break;
             case 'reports':
-                this.loadReportsModule();
+                ReportsModule.loadReportsModule();
                 break;
             case 'debts':
-                this.loadDebtsModule();
+                DebtsModule.loadDebtsModule();
                 break;
             case 'expenses':
                 this.loadExpensesModule();
@@ -222,7 +226,7 @@ class AuthManager {
                 this.loadUsersModule();
                 break;
             case 'settings':
-                this.loadSettingsModule();
+                SettingsModule.loadSettingsModule();
                 break;
             case 'notices':
                 this.loadNoticesModule();
@@ -262,28 +266,11 @@ class AuthManager {
     async loadDashboardStats() {
         const statsCards = document.getElementById('statsCards');
         
-        // Simulate loading stats
-        const stats = [
-            { title: 'Today\'s Sales', value: '₹0', icon: 'fas fa-rupee-sign', color: '#4CAF50' },
-            { title: 'Total Inventory', value: '0 Crates', icon: 'fas fa-box', color: '#2196F3' },
-            { title: 'Pending Debts', value: '₹0', icon: 'fas fa-money-bill-wave', color: '#FF9800' },
-            { title: 'Active Customers', value: '0', icon: 'fas fa-users', color: '#9C27B0' }
-        ];
-        
-        statsCards.innerHTML = stats.map(stat => `
-            <div class="stat-card" style="border-top-color: ${stat.color}">
-                <h3>${stat.title}</h3>
-                <div class="value">${stat.value}</div>
-                <i class="${stat.icon}" style="color: ${stat.color}; margin-top: 10px; font-size: 24px;"></i>
-            </div>
-        `).join('');
-        
-        // Load real data from Firestore
-        this.loadRealTimeStats();
-    }
-
-    async loadRealTimeStats() {
         try {
+            // Load cash data
+            const cashDoc = await db.collection('cash').doc(this.userData.branch || 'main').get();
+            const cashData = cashDoc.exists ? cashDoc.data() : { cashAtHand: 0, cashInAccount: 0 };
+            
             // Today's sales
             const today = new Date();
             today.setHours(0, 0, 0, 0);
@@ -307,12 +294,42 @@ class AuthManager {
                 totalCrates += doc.data().crates || 0;
             });
             
-            // Update stats
-            document.querySelectorAll('.stat-card')[0].querySelector('.value').textContent = `₹${todayTotal}`;
-            document.querySelectorAll('.stat-card')[1].querySelector('.value').textContent = `${totalCrates} Crates`;
+            // Pending debts
+            const pendingDebts = await db.collection('debts')
+                .where('branch', '==', this.userData.branch || 'main')
+                .where('status', '==', 'pending')
+                .get();
+            
+            let totalDebt = 0;
+            pendingDebts.forEach(doc => {
+                totalDebt += doc.data().amount || 0;
+            });
+            
+            statsCards.innerHTML = `
+                <div class="stat-card" style="border-top-color: #4CAF50">
+                    <h3>Cash at Hand</h3>
+                    <div class="value">₹${(cashData.cashAtHand || 0).toLocaleString()}</div>
+                    <i class="fas fa-money-bill-wave" style="color: #4CAF50; margin-top: 10px; font-size: 24px;"></i>
+                </div>
+                <div class="stat-card" style="border-top-color: #2196F3">
+                    <h3>Cash in Account</h3>
+                    <div class="value">₹${(cashData.cashInAccount || 0).toLocaleString()}</div>
+                    <i class="fas fa-university" style="color: #2196F3; margin-top: 10px; font-size: 24px;"></i>
+                </div>
+                <div class="stat-card" style="border-top-color: #FF9800">
+                    <h3>Today's Sales</h3>
+                    <div class="value">₹${todayTotal.toLocaleString()}</div>
+                    <i class="fas fa-rupee-sign" style="color: #FF9800; margin-top: 10px; font-size: 24px;"></i>
+                </div>
+                <div class="stat-card" style="border-top-color: #F44336">
+                    <h3>Pending Debts</h3>
+                    <div class="value">₹${totalDebt.toLocaleString()}</div>
+                    <i class="fas fa-money-bill-wave" style="color: #F44336; margin-top: 10px; font-size: 24px;"></i>
+                </div>
+            `;
             
         } catch (error) {
-            console.error('Error loading stats:', error);
+            console.error('Error loading dashboard stats:', error);
         }
     }
 
@@ -361,15 +378,17 @@ class AuthManager {
                 this.showNewSaleModal();
                 break;
             case 'addCustomer':
-                this.showAddCustomerModal();
+                CustomersModule.showAddCustomerModal();
                 break;
             case 'addStock':
-                this.showAddStockModal();
+                InventoryModule.showAddStockModal();
                 break;
             case 'addUser':
-                this.showAddUserModal();
+                SettingsModule.showAddUserModal();
                 break;
-            // Add more actions as needed
+            case 'settings':
+                SettingsModule.loadSettingsModule();
+                break;
         }
     }
 
@@ -406,7 +425,7 @@ class AuthManager {
                 <label>Payment Method</label>
                 <select id="paymentMethod" class="form-control">
                     <option value="cash">Cash</option>
-                    <option value="transfer">Bank Transfer</option>
+                    <option value="bank_transfer">Bank Transfer</option>
                     <option value="credit">Credit</option>
                 </select>
             </div>
@@ -455,23 +474,42 @@ class AuthManager {
         try {
             // Calculate total
             saleData.totalAmount = saleData.quantity * saleData.price;
+            saleData.eggType = 'standard'; // Default egg type
             
             // Save to Firestore
-            await db.collection('sales').add(saleData);
+            const saleRef = await db.collection('sales').add(saleData);
+            saleData.id = saleRef.id;
+            
+            // Update cash based on payment method (if not credit)
+            if (saleData.paymentMethod !== 'credit') {
+                await CashModule.updateCash({
+                    type: 'sale',
+                    amount: saleData.totalAmount,
+                    paymentMethod: saleData.paymentMethod,
+                    description: `Sale of ${saleData.quantity} ${saleData.saleType === 'crates' ? 'crates' : 'pieces'}`,
+                    saleId: saleData.id
+                });
+            }
             
             // Update inventory
             await this.updateInventoryAfterSale(saleData);
+            
+            // Update customer if exists
+            if (saleData.customerId && saleData.customerId !== 'new') {
+                await this.updateCustomerPurchase(saleData.customerId, saleData.totalAmount);
+            }
             
             // Log activity
             await db.collection('activities').add({
                 userId: this.currentUser.uid,
                 action: 'sale_created',
                 details: saleData,
+                branch: this.userData.branch || 'main',
                 timestamp: firebase.firestore.FieldValue.serverTimestamp()
             });
             
             toastr.success('Sale recorded successfully!');
-            this.loadDashboardStats(); // Refresh stats
+            this.loadDashboardStats();
             
         } catch (error) {
             console.error('Error recording sale:', error);
@@ -484,12 +522,29 @@ class AuthManager {
         }
     }
 
+    async updateCustomerPurchase(customerId, amount) {
+        try {
+            const customerRef = db.collection('customers').doc(customerId);
+            const customerDoc = await customerRef.get();
+            
+            if (customerDoc.exists) {
+                const customer = customerDoc.data();
+                await customerRef.update({
+                    totalPurchases: (customer.totalPurchases || 0) + 1,
+                    totalSpent: (customer.totalSpent || 0) + amount,
+                    lastPurchase: firebase.firestore.FieldValue.serverTimestamp()
+                });
+            }
+        } catch (error) {
+            console.error('Error updating customer:', error);
+        }
+    }
+
     async updateInventoryAfterSale(saleData) {
         try {
-            // Get current inventory
             const inventoryRef = db.collection('inventory')
                 .where('branch', '==', saleData.branch)
-                .where('eggType', '==', 'standard')
+                .where('eggType', '==', saleData.eggType || 'standard')
                 .limit(1);
             
             const snapshot = await inventoryRef.get();
@@ -504,7 +559,7 @@ class AuthManager {
                     newCrates -= saleData.quantity;
                 } else {
                     // Convert pieces to crates if needed
-                    const piecesPerCrate = 30; // Assuming 30 pieces per crate
+                    const piecesPerCrate = 30;
                     const piecesToReduce = saleData.quantity;
                     const cratesToReduce = Math.floor(piecesToReduce / piecesPerCrate);
                     const remainingPieces = piecesToReduce % piecesPerCrate;
@@ -576,19 +631,23 @@ class AuthManager {
     }
 
     async storeOfflineData(collection, data) {
-        const db = await this.openOfflineDB();
-        const transaction = db.transaction(['offlineQueue'], 'readwrite');
-        const store = transaction.objectStore('offlineQueue');
-        
-        const item = {
-            id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-            collection: collection,
-            data: data,
-            timestamp: new Date().toISOString(),
-            userId: this.currentUser.uid
-        };
-        
-        store.add(item);
+        try {
+            const db = await this.openOfflineDB();
+            const transaction = db.transaction(['offlineQueue'], 'readwrite');
+            const store = transaction.objectStore('offlineQueue');
+            
+            const item = {
+                id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
+                collection: collection,
+                data: data,
+                timestamp: new Date().toISOString(),
+                userId: this.currentUser.uid
+            };
+            
+            store.add(item);
+        } catch (error) {
+            console.error('Error storing offline data:', error);
+        }
     }
 
     openOfflineDB() {
@@ -649,4 +708,4 @@ class AuthManager {
 }
 
 // Initialize Auth Manager
-const authManager = new AuthManager();
+authManager = new AuthManager();
