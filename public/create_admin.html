@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Create Admin</title>
+</head>
+<body>
+    <h2>Create Admin User</h2>
+    <input type="email" id="adminEmail" placeholder="Admin Email">
+    <input type="password" id="adminPassword" placeholder="Admin Password">
+    <button onclick="createAdmin()">Create Admin</button>
+    
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"></script>
+    
+    <script>
+        // Use the same config from firebase-config.js
+        const firebaseConfig = {
+            apiKey: "AIzaSyAjeaSl4jrniEkyzM0-VPJWIk-jePLTOMo",
+            authDomain: "eggbusinesspwa-a310d.firebaseapp.com",
+            projectId: "eggbusinesspwa-a310d",
+            storageBucket: "eggbusinesspwa-a310d.firebasestorage.app",
+            messagingSenderId: "392101222622",
+            appId: "1:392101222622:web:758b8523367495785a0a4f"
+        };
+
+        firebase.initializeApp(firebaseConfig);
+        const auth = firebase.auth();
+        const db = firebase.firestore();
+
+        async function createAdmin() {
+            const email = document.getElementById('adminEmail').value;
+            const password = document.getElementById('adminPassword').value;
+            
+            try {
+                // Create user in Firebase Auth
+                const userCredential = await auth.createUserWithEmailAndPassword(email, password);
+                const user = userCredential.user;
+                
+                // Create user document in Firestore
+                await db.collection('users').doc(user.uid).set({
+                    name: "Administrator",
+                    email: email,
+                    role: "admin",
+                    branch: "main",
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    active: true,
+                    lastLogin: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                
+                // Initialize cash for main branch
+                await db.collection('cash').doc('main').set({
+                    cashAtHand: 0,
+                    cashInAccount: 0,
+                    branch: "main",
+                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                
+                // Initialize inventory
+                await db.collection('inventory').add({
+                    crates: 0,
+                    pieces: 0,
+                    pricePerCrate: 3000,
+                    branch: "main",
+                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                
+                // Initialize settings
+                await db.collection('settings').doc('general').set({
+                    businessName: "Egg Business Pro",
+                    defaultBranch: "main",
+                    lowStockThreshold: 10,
+                    autoBackup: false,
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                
+                alert("Admin user created successfully!\nYou can now login with:\nEmail: " + email + "\nPassword: [the password you entered]");
+                
+            } catch (error) {
+                console.error("Error creating admin:", error);
+                alert("Error: " + error.message);
+            }
+        }
+    </script>
+</body>
+</html>

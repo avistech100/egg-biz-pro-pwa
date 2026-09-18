@@ -9,15 +9,6 @@ class InventoryModule {
                 <button class="btn btn-primary" onclick="InventoryModule.showAddStockModal()">
                     <i class="fas fa-plus"></i> Add Stock
                 </button>
-                <button class="btn" onclick="InventoryModule.showStockPurchaseModal()">
-                    <i class="fas fa-shopping-cart"></i> Purchase Stock
-                </button>
-                <button class="btn" onclick="InventoryModule.showSpoilageModal()">
-                    <i class="fas fa-times-circle"></i> Record Spoilage
-                </button>
-                <button class="btn" onclick="InventoryModule.showTransferModal()">
-                    <i class="fas fa-exchange-alt"></i> Transfer Stock
-                </button>
                 <button class="btn" onclick="InventoryModule.exportInventory()">
                     <i class="fas fa-file-export"></i> Export
                 </button>
@@ -30,63 +21,65 @@ class InventoryModule {
             <div style="margin-top: 30px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
                     <h3>Current Inventory</h3>
-                    <div>
-                        <input type="text" id="searchInventory" class="form-control" 
-                               placeholder="Search inventory..." style="width: 200px; display: inline-block;">
-                    </div>
                 </div>
-                <div id="inventoryTable"></div>
+                <div id="inventorySummary"></div>
+            </div>
+            
+            <div style="margin-top: 30px;">
+                <h3>Stock Layers (FIFO)</h3>
+                <div id="stockLayersTable"></div>
             </div>
         `;
         
         await this.loadInventoryStats();
-        await this.loadInventoryTable();
-        this.initInventorySearch();
+        await this.loadInventorySummary();
+        await this.loadStockLayers();
     }
 
     static async loadInventoryStats() {
         const inventoryStats = document.getElementById('inventoryStats');
         
         try {
-            const snapshot = await db.collection('inventory')
-                .where('branch', '==', authManager.userData.branch || 'main')
-                .get();
+            // 获取库存汇总
+            const inventoryDoc = await db.collection('inventory').doc('main_standard').get();
+            const inventory = inventoryDoc.exists ? inventoryDoc.data() : { 
+                total_pieces: 0, 
+                total_crates: 0,
+                valuation: 0
+            };
             
-            let totalCrates = 0;
-            let totalValue = 0;
-            let lowStockItems = 0;
+            // 获取定价设置
+            const settingsDoc = await db.collection('settings').doc('pricing').get();
+            const settings = settingsDoc.exists ? settingsDoc.data() : {
+                pieces_per_crate: 30,
+                selling_price_per_crate: 3000,
+                selling_price_per_piece: 100,
+                cost_per_crate: 2500
+            };
             
-            snapshot.forEach(doc => {
-                const data = doc.data();
-                totalCrates += data.crates || 0;
-                totalValue += (data.crates || 0) * (data.pricePerCrate || 300);
-                
-                // Check for low stock (less than 10 crates)
-                if ((data.crates || 0) < 10) {
-                    lowStockItems++;
-                }
-            });
+            // 计算理论价值
+            const theoreticalValue = (inventory.total_pieces || 0) * (settings.selling_price_per_piece || 100);
             
             inventoryStats.innerHTML = `
                 <div class="stat-card" style="border-top-color: #2196F3">
                     <h3>Total Crates</h3>
-                    <div class="value">${totalCrates}</div>
+                    <div class="value">${inventory.total_crates || 0}</div>
                     <i class="fas fa-box" style="color: #2196F3; margin-top: 10px; font-size: 24px;"></i>
                 </div>
                 <div class="stat-card" style="border-top-color: #4CAF50">
-                    <h3>Inventory Value</h3>
-                    <div class="value">₹${totalValue.toLocaleString()}</div>
-                    <i class="fas fa-rupee-sign" style="color: #4CAF50; margin-top: 10px; font-size: 24px;"></i>
+                    <h3>Total Pieces</h3>
+                    <div class="value">${inventory.total_pieces || 0}</div>
+                    <i class="fas fa-egg" style="color: #4CAF50; margin-top: 10px; font-size: 24px;"></i>
                 </div>
                 <div class="stat-card" style="border-top-color: #FF9800">
-                    <h3>Egg Types</h3>
-                    <div class="value">${snapshot.size}</div>
-                    <i class="fas fa-egg" style="color: #FF9800; margin-top: 10px; font-size: 24px;"></i>
+                    <h3>Current Value</h3>
+                    <div class="value">${authManager.formatCurrency(inventory.valuation || 0)}</div>
+                    <i class="fas fa-rupee-sign" style="color: #FF9800; margin-top: 10px; font-size: 24px;"></i>
                 </div>
-                <div class="stat-card" style="border-top-color: ${lowStockItems > 0 ? '#F44336' : '#9C27B0'}">
-                    <h3>Low Stock Items</h3>
-                    <div class="value">${lowStockItems}</div>
-                    <i class="fas fa-exclamation-triangle" style="color: ${lowStockItems > 0 ? '#F44336' : '#9C27B0'}; margin-top: 10px; font-size: 24px;"></i>
+                <div class="stat-card" style="border-top-color: #9C27B0">
+                    <h3>Theoretical Value</h3>
+                    <div class="value">${authManager.formatCurrency(theoreticalValue)}</div>
+                    <i class="fas fa-chart-line" style="color: #9C27B0; margin-top: 10px; font-size: 24px;"></i>
                 </div>
             `;
             
@@ -95,32 +88,92 @@ class InventoryModule {
         }
     }
 
-    static async loadInventoryTable(searchTerm = '') {
-        const inventoryTable = document.getElementById('inventoryTable');
+    static async loadInventorySummary() {
+        const inventorySummary = document.getElementById('inventorySummary');
         
         try {
-            const snapshot = await db.collection('inventory')
-                .where('branch', '==', authManager.userData.branch || 'main')
+            const inventoryDoc = await db.collection('inventory').doc('main_standard').get();
+            const inventory = inventoryDoc.exists ? inventoryDoc.data() : { 
+                total_pieces: 0, 
+                total_crates: 0,
+                valuation: 0,
+                last_updated: null
+            };
+            
+            const lastUpdated = inventory.last_updated ? 
+                new Date(inventory.last_updated.toDate()).toLocaleString() : 'Never';
+            
+            // 获取定价设置
+            const settingsDoc = await db.collection('settings').doc('pricing').get();
+            const settings = settingsDoc.exists ? settingsDoc.data() : {
+                pieces_per_crate: 30,
+                selling_price_per_crate: 3000,
+                selling_price_per_piece: 100,
+                cost_per_crate: 2500
+            };
+            
+            // 计算平均成本
+            const avgCostPerPiece = inventory.total_pieces > 0 ? 
+                (inventory.valuation || 0) / inventory.total_pieces : 
+                settings.cost_per_crate / settings.pieces_per_crate;
+            
+            const avgCostPerCrate = avgCostPerPiece * settings.pieces_per_crate;
+            
+            inventorySummary.innerHTML = `
+                <div style="background: white; border-radius: 10px; padding: 20px; box-shadow: 0 3px 10px rgba(0,0,0,0.08);">
+                    <h4 style="margin-bottom: 15px; color: #333;">Inventory Summary</h4>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px;">
+                        <div>
+                            <p style="color: #666; font-size: 14px; margin-bottom: 5px;">Total Crates</p>
+                            <p style="font-size: 24px; font-weight: bold; color: #2196F3;">
+                                ${inventory.total_crates || 0}
+                            </p>
+                        </div>
+                        <div>
+                            <p style="color: #666; font-size: 14px; margin-bottom: 5px;">Total Pieces</p>
+                            <p style="font-size: 24px; font-weight: bold; color: #4CAF50;">
+                                ${inventory.total_pieces || 0}
+                            </p>
+                        </div>
+                        <div>
+                            <p style="color: #666; font-size: 14px; margin-bottom: 5px;">Valuation (Cost)</p>
+                            <p style="font-size: 24px; font-weight: bold; color: #FF9800;">
+                                ${authManager.formatCurrency(inventory.valuation || 0)}
+                            </p>
+                        </div>
+                        <div>
+                            <p style="color: #666; font-size: 14px; margin-bottom: 5px;">Avg Cost per Crate</p>
+                            <p style="font-size: 24px; font-weight: bold; color: #9C27B0;">
+                                ${authManager.formatCurrency(avgCostPerCrate)}
+                            </p>
+                        </div>
+                    </div>
+                    <div style="margin-top: 15px; padding-top: 15px; border-top: 1px solid #eee;">
+                        <p style="color: #888; font-size: 12px;">
+                            <i class="fas fa-clock"></i> Last Updated: ${lastUpdated}
+                        </p>
+                    </div>
+                </div>
+            `;
+            
+        } catch (error) {
+            console.error('Error loading inventory summary:', error);
+            inventorySummary.innerHTML = '<p>Error loading inventory summary</p>';
+        }
+    }
+
+    static async loadStockLayers() {
+        const stockLayersTable = document.getElementById('stockLayersTable');
+        
+        try {
+            const snapshot = await db.collection('stock_layers')
+                .where('branch', '==', 'main')
+                .where('status', '==', 'active')
+                .orderBy('timestamp', 'asc')
                 .get();
             
             if (snapshot.empty) {
-                inventoryTable.innerHTML = '<p>No inventory found. Add some stock to get started.</p>';
-                return;
-            }
-            
-            let inventoryItems = [];
-            snapshot.forEach(doc => {
-                const data = doc.data();
-                // Filter by search term
-                if (!searchTerm || 
-                    data.eggType.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                    data.eggName.toLowerCase().includes(searchTerm.toLowerCase())) {
-                    inventoryItems.push({ id: doc.id, ...data });
-                }
-            });
-            
-            if (inventoryItems.length === 0) {
-                inventoryTable.innerHTML = '<p>No matching inventory found.</p>';
+                stockLayersTable.innerHTML = '<p>No stock layers found</p>';
                 return;
             }
             
@@ -128,78 +181,75 @@ class InventoryModule {
                 <table class="data-table">
                     <thead>
                         <tr>
-                            <th>Egg Type</th>
-                            <th>Crates</th>
-                            <th>Pieces</th>
-                            <th>Price/Crate</th>
+                            <th>Added Date</th>
+                            <th>Pieces Added</th>
+                            <th>Pieces Remaining</th>
+                            <th>Cost per Crate</th>
+                            <th>Cost per Piece</th>
                             <th>Total Value</th>
-                            <th>Status</th>
-                            <th>Last Updated</th>
+                            <th>Added By</th>
                             <th>Actions</th>
                         </tr>
                     </thead>
                     <tbody>
             `;
             
-            inventoryItems.forEach(data => {
-                const totalValue = (data.crates || 0) * (data.pricePerCrate || 300);
-                const lastUpdated = data.lastUpdated ? 
-                    new Date(data.lastUpdated.toDate()).toLocaleDateString() : 'N/A';
+            let totalAdded = 0;
+            let totalRemaining = 0;
+            let totalValue = 0;
+            
+            snapshot.forEach(doc => {
+                const layer = doc.data();
+                const date = layer.timestamp ? 
+                    new Date(layer.timestamp.toDate()).toLocaleDateString() : 'N/A';
                 
-                // Determine stock status
-                let status = 'Good';
-                let statusColor = '#4CAF50';
-                if ((data.crates || 0) < 5) {
-                    status = 'Very Low';
-                    statusColor = '#F44336';
-                } else if ((data.crates || 0) < 10) {
-                    status = 'Low';
-                    statusColor = '#FF9800';
-                }
+                const layerValue = (layer.pieces_remaining || 0) * (layer.cost_per_piece || 0);
+                
+                totalAdded += layer.pieces_added || 0;
+                totalRemaining += layer.pieces_remaining || 0;
+                totalValue += layerValue;
                 
                 tableHTML += `
                     <tr>
+                        <td>${date}</td>
+                        <td>${layer.pieces_added}</td>
+                        <td>${layer.pieces_remaining}</td>
+                        <td>${authManager.formatCurrency(layer.cost_per_crate || 0)}</td>
+                        <td>${authManager.formatCurrency(layer.cost_per_piece || 0)}</td>
+                        <td>${authManager.formatCurrency(layerValue)}</td>
+                        <td>${layer.added_by_name || '-'}</td>
                         <td>
-                            <strong>${data.eggName || data.eggType}</strong>
-                            <br><small>${data.eggType}</small>
-                        </td>
-                        <td>${data.crates || 0}</td>
-                        <td>${data.pieces || 0}</td>
-                        <td>₹${data.pricePerCrate || 300}</td>
-                        <td><strong>₹${totalValue.toLocaleString()}</strong></td>
-                        <td>
-                            <span style="padding: 4px 8px; border-radius: 12px; font-size: 12px;
-                                  background-color: ${statusColor}20; color: ${statusColor};">
-                                ${status}
-                            </span>
-                        </td>
-                        <td>${lastUpdated}</td>
-                        <td>
-                            <button class="btn" onclick="InventoryModule.adjustStock('${data.id}')" 
-                                    style="padding: 5px 10px;" title="Adjust Stock">
-                                <i class="fas fa-edit"></i>
-                            </button>
-                            <button class="btn" onclick="InventoryModule.adjustPrice('${data.id}')" 
-                                    style="padding: 5px 10px; color: #FF9800;" title="Adjust Price">
-                                <i class="fas fa-tag"></i>
-                            </button>
-                            ${(authManager.userRole === 'admin' || authManager.userRole === 'manager') ? `
-                                <button class="btn" onclick="InventoryModule.deleteStock('${data.id}')" 
-                                        style="padding: 5px 10px; color: #F44336;" title="Delete">
+                            ${authManager.userRole === 'admin' ? `
+                                <button class="btn" onclick="InventoryModule.deleteStockLayer('${doc.id}')" 
+                                        style="padding: 2px 8px; color: #F44336;">
                                     <i class="fas fa-trash"></i>
                                 </button>
-                            ` : ''}
+                            ` : '-'}
                         </td>
                     </tr>
                 `;
             });
             
-            tableHTML += '</tbody></table>';
-            inventoryTable.innerHTML = tableHTML;
+            tableHTML += `
+                    </tbody>
+                    <tfoot>
+                        <tr style="background-color: #f9f9f9; font-weight: bold;">
+                            <td>TOTAL</td>
+                            <td>${totalAdded}</td>
+                            <td>${totalRemaining}</td>
+                            <td colspan="2"></td>
+                            <td>${authManager.formatCurrency(totalValue)}</td>
+                            <td colspan="2"></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            `;
+            
+            stockLayersTable.innerHTML = tableHTML;
             
         } catch (error) {
-            console.error('Error loading inventory table:', error);
-            inventoryTable.innerHTML = '<p>Error loading inventory. Please try again.</p>';
+            console.error('Error loading stock layers:', error);
+            stockLayersTable.innerHTML = '<p>Error loading stock layers</p>';
         }
     }
 
@@ -208,231 +258,206 @@ class InventoryModule {
         const modalBody = document.getElementById('modalBody');
         const modalTitle = document.getElementById('modalTitle');
         
-        modalTitle.textContent = 'Add New Stock';
+        modalTitle.textContent = 'Add Stock';
+        
+        // 获取当前定价设置
+        const pricing = authManager.getPricingSettings();
+        const defaultCostPerCrate = pricing.cost_per_crate || 2500;
+        
         modalBody.innerHTML = `
             <div class="form-group">
-                <label>Egg Type</label>
-                <select id="eggType" class="form-control">
-                    <option value="standard">Standard Grade A</option>
-                    <option value="premium">Premium Grade AA</option>
-                    <option value="organic">Organic Free-range</option>
-                    <option value="quail">Quail Eggs</option>
-                    <option value="other">Other</option>
+                <label>Stock Type</label>
+                <select id="stockType" class="form-control" disabled>
+                    <option value="standard" selected>Standard Grade A</option>
+                </select>
+                <small>Only standard eggs are supported in this version</small>
+            </div>
+            
+            <div class="form-group">
+                <label>Add by</label>
+                <select id="addBy" class="form-control" onchange="InventoryModule.toggleStockInputs()">
+                    <option value="crates">Crates</option>
+                    <option value="pieces">Pieces</option>
                 </select>
             </div>
             
-            <div id="customEggType" class="form-group" style="display: none;">
-                <label>Custom Egg Type Name</label>
-                <input type="text" id="customEggName" class="form-control" placeholder="Enter egg type name">
+            <div id="cratesInput" class="form-group">
+                <label>Number of Crates</label>
+                <input type="number" id="crates" class="form-control" min="1" value="1">
+            </div>
+            
+            <div id="piecesInput" class="form-group" style="display: none;">
+                <label>Number of Pieces</label>
+                <input type="number" id="pieces" class="form-control" min="1" value="30">
+                <small>${pricing.pieces_per_crate || 30} pieces = 1 crate</small>
             </div>
             
             <div class="form-group">
-                <label>Crates</label>
-                <input type="number" id="crates" class="form-control" min="0" value="0">
+                <label>Cost per Crate *</label>
+                <input type="number" id="costPerCrate" class="form-control" 
+                       value="${defaultCostPerCrate}" min="1" step="0.01" required>
+                <small>Purchase cost for this batch</small>
             </div>
             
             <div class="form-group">
-                <label>Pieces</label>
-                <input type="number" id="pieces" class="form-control" min="0" value="0">
-                <small>Enter pieces if not a full crate (30 pieces = 1 crate)</small>
+                <label>Cost per Piece</label>
+                <input type="text" id="costPerPiece" class="form-control" readonly>
             </div>
             
             <div class="form-group">
-                <label>Price per Crate</label>
-                <input type="number" id="pricePerCrate" class="form-control" min="1" value="300">
+                <label>Total Cost</label>
+                <input type="text" id="totalCost" class="form-control" readonly>
             </div>
             
             <div class="form-group">
-                <label>Source</label>
-                <select id="stockSource" class="form-control">
-                    <option value="adjustment">Stock Adjustment</option>
-                    <option value="transfer">Transfer from Other Branch</option>
-                    <option value="return">Customer Return</option>
-                    <option value="other">Other</option>
-                </select>
+                <label>Reference/Invoice Number (Optional)</label>
+                <input type="text" id="reference" class="form-control" placeholder="Enter reference number">
             </div>
             
             <div class="form-group">
-                <label>Notes</label>
-                <textarea id="stockNotes" class="form-control" rows="3" placeholder="Enter notes"></textarea>
+                <label>Notes (Optional)</label>
+                <textarea id="notes" class="form-control" rows="3" placeholder="Enter notes"></textarea>
             </div>
         `;
         
-        // Show/hide custom egg type field
-        document.getElementById('eggType').addEventListener('change', function() {
-            document.getElementById('customEggType').style.display = 
-                this.value === 'other' ? 'block' : 'none';
-        });
+        // 计算成本
+        const calculateCosts = () => {
+            const costPerCrate = parseFloat(document.getElementById('costPerCrate').value) || 0;
+            const piecesPerCrate = pricing.pieces_per_crate || 30;
+            const costPerPiece = costPerCrate / piecesPerCrate;
+            
+            document.getElementById('costPerPiece').value = 
+                authManager.formatCurrency(costPerPiece);
+            
+            // 计算总成本
+            const addBy = document.getElementById('addBy').value;
+            let totalPieces = 0;
+            
+            if (addBy === 'crates') {
+                const crates = parseInt(document.getElementById('crates').value) || 0;
+                totalPieces = crates * piecesPerCrate;
+            } else {
+                totalPieces = parseInt(document.getElementById('pieces').value) || 0;
+            }
+            
+            const totalCost = totalPieces * costPerPiece;
+            document.getElementById('totalCost').value = 
+                authManager.formatCurrency(totalCost);
+        };
+        
+        // 绑定事件
+        document.getElementById('costPerCrate').addEventListener('input', calculateCosts);
+        document.getElementById('crates').addEventListener('input', calculateCosts);
+        document.getElementById('pieces').addEventListener('input', calculateCosts);
+        
+        // 初始计算
+        calculateCosts();
         
         modal.classList.add('active');
         
         document.getElementById('confirmBtn').onclick = async () => {
             await this.addStock();
-            modal.classList.remove('active');
         };
     }
 
-    static showStockPurchaseModal() {
-        const modal = document.getElementById('actionModal');
-        const modalBody = document.getElementById('modalBody');
-        const modalTitle = document.getElementById('modalTitle');
+    static toggleStockInputs() {
+        const addBy = document.getElementById('addBy').value;
+        document.getElementById('cratesInput').style.display = 
+            addBy === 'crates' ? 'block' : 'none';
+        document.getElementById('piecesInput').style.display = 
+            addBy === 'pieces' ? 'block' : 'none';
         
-        modalTitle.textContent = 'Purchase Stock';
-        modalBody.innerHTML = `
-            <div class="form-group">
-                <label>Supplier</label>
-                <select id="purchaseSupplier" class="form-control">
-                    <option value="">Select Supplier</option>
-                    <option value="new">Add New Supplier</option>
-                </select>
-            </div>
-            
-            <div id="newSupplierFields" style="display: none;">
-                <div class="form-group">
-                    <label>Supplier Name *</label>
-                    <input type="text" id="newSupplierName" class="form-control" placeholder="Enter supplier name">
-                </div>
-                <div class="form-group">
-                    <label>Supplier Phone</label>
-                    <input type="tel" id="newSupplierPhone" class="form-control" placeholder="Enter phone number">
-                </div>
-            </div>
-            
-            <div class="form-group">
-                <label>Egg Type</label>
-                <select id="purchaseEggType" class="form-control">
-                    <option value="standard">Standard Grade A</option>
-                    <option value="premium">Premium Grade AA</option>
-                    <option value="organic">Organic Free-range</option>
-                    <option value="quail">Quail Eggs</option>
-                </select>
-            </div>
-            
-            <div class="form-group">
-                <label>Quantity (Crates)</label>
-                <input type="number" id="purchaseCrates" class="form-control" min="1" value="1">
-            </div>
-            
-            <div class="form-group">
-                <label>Purchase Price per Crate</label>
-                <input type="number" id="purchasePrice" class="form-control" min="1" value="250">
-                <small>Cost price for this purchase</small>
-            </div>
-            
-            <div class="form-group">
-                <label>Selling Price per Crate</label>
-                <input type="number" id="sellingPrice" class="form-control" min="1" value="300">
-                <small>Selling price to customers</small>
-            </div>
-            
-            <div class="form-group">
-                <label>Total Purchase Cost</label>
-                <input type="number" id="totalCost" class="form-control" readonly>
-            </div>
-            
-            <div class="form-group">
-                <label>Payment Method</label>
-                <select id="purchasePaymentMethod" class="form-control">
-                    <option value="cash">Cash</option>
-                    <option value="bank_transfer">Bank Transfer</option>
-                    <option value="credit">Credit</option>
-                </select>
-            </div>
-            
-            <div class="form-group">
-                <label>Invoice/Reference Number</label>
-                <input type="text" id="purchaseReference" class="form-control" placeholder="Enter invoice number">
-            </div>
-            
-            <div class="form-group">
-                <label>Notes</label>
-                <textarea id="purchaseNotes" class="form-control" rows="2" placeholder="Enter notes"></textarea>
-            </div>
-        `;
-        
-        // Calculate total cost
-        document.getElementById('purchaseCrates').addEventListener('input', this.calculatePurchaseCost);
-        document.getElementById('purchasePrice').addEventListener('input', this.calculatePurchaseCost);
-        
-        // Show/hide new supplier fields
-        document.getElementById('purchaseSupplier').addEventListener('change', function() {
-            document.getElementById('newSupplierFields').style.display = 
-                this.value === 'new' ? 'block' : 'none';
-        });
-        
-        // Initial calculation
-        this.calculatePurchaseCost();
-        
-        modal.classList.add('active');
-        
-        document.getElementById('confirmBtn').onclick = async () => {
-            await this.processStockPurchase();
-            modal.classList.remove('active');
-        };
+        // 重新计算
+        this.calculateCosts();
     }
 
-    static calculatePurchaseCost() {
-        const crates = parseInt(document.getElementById('purchaseCrates').value) || 0;
-        const price = parseFloat(document.getElementById('purchasePrice').value) || 0;
-        const totalCost = crates * price;
-        document.getElementById('totalCost').value = totalCost.toFixed(2);
+    static calculateCosts() {
+        const pricing = authManager.getPricingSettings();
+        const costPerCrate = parseFloat(document.getElementById('costPerCrate').value) || 0;
+        const piecesPerCrate = pricing.pieces_per_crate || 30;
+        const costPerPiece = costPerCrate / piecesPerCrate;
+        
+        document.getElementById('costPerPiece').value = 
+            authManager.formatCurrency(costPerPiece);
+        
+        const addBy = document.getElementById('addBy').value;
+        let totalPieces = 0;
+        
+        if (addBy === 'crates') {
+            const crates = parseInt(document.getElementById('crates').value) || 0;
+            totalPieces = crates * piecesPerCrate;
+        } else {
+            totalPieces = parseInt(document.getElementById('pieces').value) || 0;
+        }
+        
+        const totalCost = totalPieces * costPerPiece;
+        document.getElementById('totalCost').value = 
+            authManager.formatCurrency(totalCost);
     }
 
     static async addStock() {
-        const eggType = document.getElementById('eggType').value;
-        const eggName = eggType === 'other' ? 
-            document.getElementById('customEggName').value : 
-            document.getElementById('eggType').options[document.getElementById('eggType').selectedIndex].text;
+        const addBy = document.getElementById('addBy').value;
+        const costPerCrate = parseFloat(document.getElementById('costPerCrate').value) || 0;
+        const reference = document.getElementById('reference').value.trim();
+        const notes = document.getElementById('notes').value.trim();
+        
+        const pricing = authManager.getPricingSettings();
+        const piecesPerCrate = pricing.pieces_per_crate || 30;
+        const costPerPiece = costPerCrate / piecesPerCrate;
+        
+        let piecesAdded = 0;
+        let cratesAdded = 0;
+        
+        if (addBy === 'crates') {
+            cratesAdded = parseInt(document.getElementById('crates').value) || 0;
+            piecesAdded = cratesAdded * piecesPerCrate;
+        } else {
+            piecesAdded = parseInt(document.getElementById('pieces').value) || 0;
+            cratesAdded = Math.floor(piecesAdded / piecesPerCrate);
+        }
+        
+        if (piecesAdded <= 0) {
+            toastr.error('Please enter a valid quantity');
+            return;
+        }
+        
+        if (costPerCrate <= 0) {
+            toastr.error('Please enter a valid cost');
+            return;
+        }
+        
+        const totalCost = piecesAdded * costPerPiece;
         
         const stockData = {
-            eggType: eggType,
-            eggName: eggName,
-            crates: parseInt(document.getElementById('crates').value) || 0,
-            pieces: parseInt(document.getElementById('pieces').value) || 0,
-            pricePerCrate: parseFloat(document.getElementById('pricePerCrate').value) || 300,
-            source: document.getElementById('stockSource').value,
-            notes: document.getElementById('stockNotes').value,
-            branch: authManager.userData.branch || 'main',
-            timestamp: firebase.firestore.FieldValue.serverTimestamp()
+            layer_id: `layer_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+            egg_type: 'standard',
+            pieces_added: piecesAdded,
+            crates_added: cratesAdded,
+            cost_per_crate: costPerCrate,
+            cost_per_piece: costPerPiece,
+            total_cost: totalCost,
+            added_by: authManager.currentUser.uid,
+            added_by_name: authManager.userData.name,
+            added_by_role: authManager.userRole,
+            reference: reference || null,
+            notes: notes || null,
+            timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+            pieces_remaining: piecesAdded,
+            branch: 'main',
+            status: 'active'
         };
         
         try {
-            // Check if inventory item exists
-            const existingSnapshot = await db.collection('inventory')
-                .where('eggType', '==', eggType)
-                .where('branch', '==', authManager.userData.branch || 'main')
-                .get();
-            
-            if (!existingSnapshot.empty) {
-                // Update existing inventory
-                const doc = existingSnapshot.docs[0];
-                const currentData = doc.data();
-                
-                await doc.ref.update({
-                    crates: (currentData.crates || 0) + stockData.crates,
-                    pieces: (currentData.pieces || 0) + stockData.pieces,
-                    pricePerCrate: stockData.pricePerCrate,
-                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
-                });
-            } else {
-                // Create new inventory item
-                await db.collection('inventory').add({
-                    ...stockData,
-                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
-                });
+            // 如果离线，添加到队列
+            if (!navigator.onLine) {
+                offlineSyncManager.addToQueue('stock_add', stockData, 'create');
+                toastr.success('Stock addition queued for offline sync. Will sync when online.');
+                document.getElementById('actionModal').classList.remove('active');
+                return;
             }
             
-            // Record stock movement
-            await db.collection('stock_movements').add({
-                ...stockData,
-                movementType: 'in',
-                userId: authManager.currentUser.uid,
-                userName: authManager.userData.name
-            });
-            
-            toastr.success('Stock added successfully!');
-            this.loadInventoryStats();
-            this.loadInventoryTable();
+            // 在线处理
+            await this.processStockAddOnline(stockData);
             
         } catch (error) {
             console.error('Error adding stock:', error);
@@ -440,448 +465,159 @@ class InventoryModule {
         }
     }
 
-    static async processStockPurchase() {
-        const supplier = document.getElementById('purchaseSupplier').value;
-        let supplierName = '';
-        let supplierPhone = '';
-        
-        // Handle new supplier
-        if (supplier === 'new') {
-            supplierName = document.getElementById('newSupplierName').value;
-            supplierPhone = document.getElementById('newSupplierPhone').value;
-            
-            if (!supplierName) {
-                toastr.error('Please enter supplier name');
-                return;
-            }
-            
-            // Save new supplier
-            const supplierRef = await db.collection('suppliers').add({
-                name: supplierName,
-                phone: supplierPhone,
-                type: 'egg_supplier',
-                branch: authManager.userData.branch || 'main',
-                createdAt: firebase.firestore.FieldValue.serverTimestamp()
-            });
-            
-            supplier = supplierRef.id;
-        }
-        
-        const purchaseData = {
-            eggType: document.getElementById('purchaseEggType').value,
-            crates: parseInt(document.getElementById('purchaseCrates').value) || 0,
-            purchasePrice: parseFloat(document.getElementById('purchasePrice').value) || 0,
-            sellingPrice: parseFloat(document.getElementById('sellingPrice').value) || 0,
-            totalCost: parseFloat(document.getElementById('totalCost').value) || 0,
-            paymentMethod: document.getElementById('purchasePaymentMethod').value,
-            reference: document.getElementById('purchaseReference').value,
-            notes: document.getElementById('purchaseNotes').value,
-            supplier: supplier,
-            supplierName: supplierName || 'Unknown',
-            branch: authManager.userData.branch || 'main',
-            timestamp: firebase.firestore.FieldValue.serverTimestamp()
-        };
-        
+    static async processStockAddOnline(stockData) {
         try {
-            // Update inventory
-            const existingSnapshot = await db.collection('inventory')
-                .where('eggType', '==', purchaseData.eggType)
-                .where('branch', '==', authManager.userData.branch || 'main')
-                .get();
+            // 1. 创建库存层
+            await db.collection('stock_layers').doc(stockData.layer_id).set(stockData);
             
-            if (!existingSnapshot.empty) {
-                const doc = existingSnapshot.docs[0];
-                const currentData = doc.data();
-                
-                await doc.ref.update({
-                    crates: (currentData.crates || 0) + purchaseData.crates,
-                    pricePerCrate: purchaseData.sellingPrice,
-                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
-                });
-            } else {
-                await db.collection('inventory').add({
-                    eggType: purchaseData.eggType,
-                    eggName: document.getElementById('purchaseEggType').options[document.getElementById('purchaseEggType').selectedIndex].text,
-                    crates: purchaseData.crates,
-                    pieces: 0,
-                    pricePerCrate: purchaseData.sellingPrice,
-                    branch: authManager.userData.branch || 'main',
-                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
-                });
-            }
-            
-            // Update cash (deduct purchase cost if paid)
-            if (purchaseData.paymentMethod !== 'credit') {
-                await CashModule.updateCash({
-                    type: 'stock_purchase',
-                    amount: purchaseData.totalCost,
-                    paymentMethod: purchaseData.paymentMethod,
-                    description: `Purchase of ${purchaseData.crates} crates of ${purchaseData.eggType}`,
-                    supplier: purchaseData.supplierName,
-                    reference: purchaseData.reference
-                });
-            }
-            
-            // Record purchase
-            await db.collection('purchases').add({
-                ...purchaseData,
-                type: 'stock_in',
-                userId: authManager.currentUser.uid,
-                userName: authManager.userData.name
+            // 2. 更新库存汇总
+            await db.collection('inventory').doc('main_standard').update({
+                total_pieces: firebase.firestore.FieldValue.increment(stockData.pieces_added),
+                total_crates: firebase.firestore.FieldValue.increment(stockData.crates_added),
+                valuation: firebase.firestore.FieldValue.increment(stockData.total_cost),
+                last_updated: firebase.firestore.FieldValue.serverTimestamp()
             });
             
-            // Record stock movement
-            await db.collection('stock_movements').add({
-                eggType: purchaseData.eggType,
-                eggName: document.getElementById('purchaseEggType').options[document.getElementById('purchaseEggType').selectedIndex].text,
-                crates: purchaseData.crates,
-                pieces: 0,
-                movementType: 'purchase',
-                source: 'supplier',
-                supplier: purchaseData.supplierName,
-                pricePerCrate: purchaseData.purchasePrice,
-                totalCost: purchaseData.totalCost,
-                branch: authManager.userData.branch || 'main',
-                userId: authManager.currentUser.uid,
-                userName: authManager.userData.name,
-                timestamp: firebase.firestore.FieldValue.serverTimestamp()
+            // 3. 更新现金账户（扣除成本）
+            await db.collection('cash').doc('main').update({
+                cash_at_hand: firebase.firestore.FieldValue.increment(-stockData.total_cost),
+                total_cash: firebase.firestore.FieldValue.increment(-stockData.total_cost),
+                last_updated: firebase.firestore.FieldValue.serverTimestamp()
             });
             
-            // Update supplier if credit
-            if (purchaseData.paymentMethod === 'credit') {
-                await this.updateSupplierCredit(supplier, purchaseData.totalCost);
-            }
+            // 4. 记录活动
+            await db.collection('activities').add({
+                action: 'stock_added',
+                details: {
+                    pieces: stockData.pieces_added,
+                    cost: stockData.total_cost,
+                    cost_per_crate: stockData.cost_per_crate,
+                    reference: stockData.reference
+                },
+                user_id: authManager.currentUser.uid,
+                user_name: authManager.userData.name,
+                user_role: authManager.userRole,
+                branch: 'main',
+                timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                reference: stockData.layer_id
+            });
             
-            toastr.success('Stock purchase recorded successfully!');
+            toastr.success('Stock added successfully!');
+            document.getElementById('actionModal').classList.remove('active');
+            
+            // 刷新库存显示
             this.loadInventoryStats();
-            this.loadInventoryTable();
+            this.loadInventorySummary();
+            this.loadStockLayers();
             
         } catch (error) {
-            console.error('Error recording stock purchase:', error);
-            toastr.error('Failed to record stock purchase');
+            console.error('Error saving stock:', error);
+            toastr.error('Failed to add stock');
         }
     }
 
-    static async updateSupplierCredit(supplierId, amount) {
-        try {
-            const supplierRef = db.collection('suppliers').doc(supplierId);
-            const supplierDoc = await supplierRef.get();
-            
-            if (supplierDoc.exists) {
-                const supplier = supplierDoc.data();
-                await supplierRef.update({
-                    currentCredit: (supplier.currentCredit || 0) + amount,
-                    totalPurchases: (supplier.totalPurchases || 0) + amount,
-                    lastPurchase: firebase.firestore.FieldValue.serverTimestamp()
-                });
-            }
-        } catch (error) {
-            console.error('Error updating supplier credit:', error);
-        }
-    }
-
-    static async adjustStock(inventoryId) {
-        try {
-            const inventoryDoc = await db.collection('inventory').doc(inventoryId).get();
-            if (!inventoryDoc.exists) {
-                toastr.error('Inventory item not found');
-                return;
-            }
-            
-            const inventory = inventoryDoc.data();
-            const modal = document.getElementById('actionModal');
-            const modalBody = document.getElementById('modalBody');
-            const modalTitle = document.getElementById('modalTitle');
-            
-            modalTitle.textContent = 'Adjust Stock';
-            modalBody.innerHTML = `
-                <div style="margin-bottom: 20px;">
-                    <p><strong>Current Stock:</strong> ${inventory.crates || 0} crates, ${inventory.pieces || 0} pieces</p>
-                    <p><strong>Egg Type:</strong> ${inventory.eggName || inventory.eggType}</p>
-                </div>
-                
-                <div class="form-group">
-                    <label>Adjustment Type</label>
-                    <select id="adjustmentType" class="form-control">
-                        <option value="add">Add Stock</option>
-                        <option value="remove">Remove Stock</option>
-                        <option value="set">Set Exact Quantity</option>
-                    </select>
-                </div>
-                
-                <div class="form-group">
-                    <label>New Crates Quantity</label>
-                    <input type="number" id="newCrates" class="form-control" min="0" value="${inventory.crates || 0}">
-                </div>
-                
-                <div class="form-group">
-                    <label>New Pieces Quantity</label>
-                    <input type="number" id="newPieces" class="form-control" min="0" max="29" value="${inventory.pieces || 0}">
-                    <small>Max 29 pieces (30 pieces = 1 crate)</small>
-                </div>
-                
-                <div class="form-group">
-                    <label>Reason for Adjustment</label>
-                    <select id="adjustmentReason" class="form-control">
-                        <option value="correction">Counting Correction</option>
-                        <option value="spoilage">Spoilage/Loss</option>
-                        <option value="breakage">Breakage</option>
-                        <option value="theft">Theft</option>
-                        <option value="other">Other</option>
-                    </select>
-                </div>
-                
-                <div class="form-group">
-                    <label>Notes</label>
-                    <textarea id="adjustmentNotes" class="form-control" rows="3" placeholder="Enter adjustment notes"></textarea>
-                </div>
-            `;
-            
-            modal.classList.add('active');
-            
-            document.getElementById('confirmBtn').onclick = async () => {
-                await this.processStockAdjustment(inventoryId, inventory);
-                modal.classList.remove('active');
-            };
-            
-        } catch (error) {
-            console.error('Error adjusting stock:', error);
-            toastr.error('Failed to load inventory for adjustment');
-        }
-    }
-
-    static async processStockAdjustment(inventoryId, oldInventory) {
-        const adjustmentType = document.getElementById('adjustmentType').value;
-        let newCrates = parseInt(document.getElementById('newCrates').value) || 0;
-        let newPieces = parseInt(document.getElementById('newPieces').value) || 0;
-        const reason = document.getElementById('adjustmentReason').value;
-        const notes = document.getElementById('adjustmentNotes').value;
-        
-        // Convert pieces to crates if needed
-        if (newPieces >= 30) {
-            newCrates += Math.floor(newPieces / 30);
-            newPieces = newPieces % 30;
-        }
-        
-        let cratesChange = 0;
-        let piecesChange = 0;
-        
-        switch(adjustmentType) {
-            case 'add':
-                cratesChange = newCrates;
-                piecesChange = newPieces;
-                break;
-            case 'remove':
-                cratesChange = -newCrates;
-                piecesChange = -newPieces;
-                break;
-            case 'set':
-                cratesChange = newCrates - (oldInventory.crates || 0);
-                piecesChange = newPieces - (oldInventory.pieces || 0);
-                break;
-        }
-        
-        try {
-            // Update inventory
-            await db.collection('inventory').doc(inventoryId).update({
-                crates: (oldInventory.crates || 0) + cratesChange,
-                pieces: (oldInventory.pieces || 0) + piecesChange,
-                lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
-            });
-            
-            // Record adjustment
-            await db.collection('stock_adjustments').add({
-                inventoryId: inventoryId,
-                eggType: oldInventory.eggType,
-                eggName: oldInventory.eggName || oldInventory.eggType,
-                oldCrates: oldInventory.crates || 0,
-                oldPieces: oldInventory.pieces || 0,
-                newCrates: (oldInventory.crates || 0) + cratesChange,
-                newPieces: (oldInventory.pieces || 0) + piecesChange,
-                cratesChange: cratesChange,
-                piecesChange: piecesChange,
-                adjustmentType: adjustmentType,
-                reason: reason,
-                notes: notes,
-                branch: authManager.userData.branch || 'main',
-                userId: authManager.currentUser.uid,
-                userName: authManager.userData.name,
-                timestamp: firebase.firestore.FieldValue.serverTimestamp()
-            });
-            
-            toastr.success('Stock adjusted successfully!');
-            this.loadInventoryStats();
-            this.loadInventoryTable();
-            
-        } catch (error) {
-            console.error('Error adjusting stock:', error);
-            toastr.error('Failed to adjust stock');
-        }
-    }
-
-    static async adjustPrice(inventoryId) {
-        try {
-            const inventoryDoc = await db.collection('inventory').doc(inventoryId).get();
-            if (!inventoryDoc.exists) {
-                toastr.error('Inventory item not found');
-                return;
-            }
-            
-            const inventory = inventoryDoc.data();
-            const modal = document.getElementById('actionModal');
-            const modalBody = document.getElementById('modalBody');
-            const modalTitle = document.getElementById('modalTitle');
-            
-            modalTitle.textContent = 'Adjust Price';
-            modalBody.innerHTML = `
-                <div style="margin-bottom: 20px;">
-                    <p><strong>Egg Type:</strong> ${inventory.eggName || inventory.eggType}</p>
-                    <p><strong>Current Price:</strong> ₹${inventory.pricePerCrate || 300} per crate</p>
-                    <p><strong>Current Stock:</strong> ${inventory.crates || 0} crates</p>
-                </div>
-                
-                <div class="form-group">
-                    <label>New Price per Crate *</label>
-                    <input type="number" id="newPrice" class="form-control" 
-                           value="${inventory.pricePerCrate || 300}" min="1" step="0.01" required>
-                </div>
-                
-                <div class="form-group">
-                    <label>Reason for Price Change</label>
-                    <select id="priceChangeReason" class="form-control">
-                        <option value="market_change">Market Price Change</option>
-                        <option value="cost_increase">Cost Increase</option>
-                        <option value="promotion">Promotion/Discount</option>
-                        <option value="competition">Competition Adjustment</option>
-                        <option value="other">Other</option>
-                    </select>
-                </div>
-                
-                <div class="form-group">
-                    <label>Effective Date</label>
-                    <input type="date" id="effectiveDate" class="form-control" 
-                           value="${new Date().toISOString().split('T')[0]}">
-                </div>
-                
-                <div class="form-group">
-                    <label>Notes</label>
-                    <textarea id="priceNotes" class="form-control" rows="3" placeholder="Enter price change notes"></textarea>
-                </div>
-            `;
-            
-            modal.classList.add('active');
-            
-            document.getElementById('confirmBtn').onclick = async () => {
-                await this.processPriceAdjustment(inventoryId, inventory);
-                modal.classList.remove('active');
-            };
-            
-        } catch (error) {
-            console.error('Error adjusting price:', error);
-            toastr.error('Failed to load inventory for price adjustment');
-        }
-    }
-
-    static async processPriceAdjustment(inventoryId, oldInventory) {
-        const newPrice = parseFloat(document.getElementById('newPrice').value);
-        const reason = document.getElementById('priceChangeReason').value;
-        const effectiveDate = document.getElementById('effectiveDate').value;
-        const notes = document.getElementById('priceNotes').value;
-        
-        if (!newPrice || newPrice <= 0) {
-            toastr.error('Please enter a valid price');
-            return;
-        }
-        
-        try {
-            // Update inventory price
-            await db.collection('inventory').doc(inventoryId).update({
-                pricePerCrate: newPrice,
-                lastPriceUpdate: firebase.firestore.FieldValue.serverTimestamp()
-            });
-            
-            // Record price change
-            await db.collection('price_changes').add({
-                inventoryId: inventoryId,
-                eggType: oldInventory.eggType,
-                eggName: oldInventory.eggName || oldInventory.eggType,
-                oldPrice: oldInventory.pricePerCrate || 300,
-                newPrice: newPrice,
-                priceChange: newPrice - (oldInventory.pricePerCrate || 300),
-                percentageChange: ((newPrice - (oldInventory.pricePerCrate || 300)) / (oldInventory.pricePerCrate || 300)) * 100,
-                reason: reason,
-                effectiveDate: effectiveDate,
-                notes: notes,
-                branch: authManager.userData.branch || 'main',
-                userId: authManager.currentUser.uid,
-                userName: authManager.userData.name,
-                timestamp: firebase.firestore.FieldValue.serverTimestamp()
-            });
-            
-            toastr.success('Price adjusted successfully!');
-            this.loadInventoryStats();
-            this.loadInventoryTable();
-            
-        } catch (error) {
-            console.error('Error adjusting price:', error);
-            toastr.error('Failed to adjust price');
-        }
-    }
-
-    static async deleteStock(inventoryId) {
-        if (confirm('Are you sure you want to delete this inventory item? This action cannot be undone.')) {
+    static async deleteStockLayer(layerId) {
+        if (confirm('Delete this stock layer? This will remove it from inventory valuation.')) {
             try {
-                await db.collection('inventory').doc(inventoryId).delete();
-                toastr.success('Inventory item deleted successfully!');
+                // 获取层数据
+                const layerDoc = await db.collection('stock_layers').doc(layerId).get();
+                if (!layerDoc.exists) {
+                    toastr.error('Stock layer not found');
+                    return;
+                }
+                
+                const layer = layerDoc.data();
+                
+                // 软删除：标记为已删除
+                await db.collection('stock_layers').doc(layerId).update({
+                    status: 'deleted',
+                    deleted_by: authManager.currentUser.uid,
+                    deleted_at: firebase.firestore.FieldValue.serverTimestamp(),
+                    deleted_reason: 'Manual deletion by admin'
+                });
+                
+                // 更新库存汇总
+                const remainingValue = (layer.pieces_remaining || 0) * (layer.cost_per_piece || 0);
+                await db.collection('inventory').doc('main_standard').update({
+                    total_pieces: firebase.firestore.FieldValue.increment(-(layer.pieces_remaining || 0)),
+                    total_crates: firebase.firestore.FieldValue.increment(-Math.floor((layer.pieces_remaining || 0) / (authManager.pricingSettings.pieces_per_crate || 30))),
+                    valuation: firebase.firestore.FieldValue.increment(-remainingValue),
+                    last_updated: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                
+                toastr.success('Stock layer deleted');
+                
+                // 记录活动
+                await db.collection('activities').add({
+                    action: 'stock_layer_deleted',
+                    details: {
+                        layer_id: layerId,
+                        pieces_removed: layer.pieces_remaining,
+                        value_removed: remainingValue
+                    },
+                    user_id: authManager.currentUser.uid,
+                    user_name: authManager.userData.name,
+                    user_role: authManager.userRole,
+                    branch: 'main',
+                    timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                    reference: layerId
+                });
+                
+                // 刷新显示
                 this.loadInventoryStats();
-                this.loadInventoryTable();
+                this.loadInventorySummary();
+                this.loadStockLayers();
+                
             } catch (error) {
-                console.error('Error deleting inventory:', error);
-                toastr.error('Failed to delete inventory item');
+                console.error('Error deleting stock layer:', error);
+                toastr.error('Failed to delete stock layer');
             }
         }
-    }
-
-    static initInventorySearch() {
-        let searchTimeout;
-        document.getElementById('searchInventory').addEventListener('input', (e) => {
-            clearTimeout(searchTimeout);
-            searchTimeout = setTimeout(() => {
-                const searchTerm = e.target.value.trim();
-                this.loadInventoryTable(searchTerm);
-            }, 500);
-        });
     }
 
     static async exportInventory() {
         try {
-            const snapshot = await db.collection('inventory')
-                .where('branch', '==', authManager.userData.branch || 'main')
+            // 获取库存汇总
+            const inventoryDoc = await db.collection('inventory').doc('main_standard').get();
+            const inventory = inventoryDoc.exists ? inventoryDoc.data() : { 
+                total_pieces: 0, 
+                total_crates: 0,
+                valuation: 0
+            };
+            
+            // 获取库存层
+            const layersSnapshot = await db.collection('stock_layers')
+                .where('branch', '==', 'main')
+                .where('status', '==', 'active')
                 .get();
             
-            if (snapshot.empty) {
-                toastr.info('No inventory to export');
-                return;
-            }
+            let csv = 'Inventory Report\n';
+            csv += `Generated: ${new Date().toLocaleString()}\n\n`;
+            csv += 'SUMMARY\n';
+            csv += 'Metric,Value\n';
+            csv += `Total Crates,${inventory.total_crates || 0}\n`;
+            csv += `Total Pieces,${inventory.total_pieces || 0}\n`;
+            csv += `Total Valuation,${inventory.valuation || 0}\n\n`;
             
-            let csv = 'Egg Type,Egg Name,Crates,Pieces,Price per Crate,Total Value,Last Updated\n';
+            csv += 'STOCK LAYERS (FIFO)\n';
+            csv += 'Layer ID,Added Date,Pieces Added,Pieces Remaining,Cost per Crate,Cost per Piece,Total Value,Added By\n';
             
-            snapshot.forEach(doc => {
-                const data = doc.data();
-                const totalValue = (data.crates || 0) * (data.pricePerCrate || 300);
-                const lastUpdated = data.lastUpdated ? 
-                    new Date(data.lastUpdated.toDate()).toLocaleDateString() : 'N/A';
+            layersSnapshot.forEach(doc => {
+                const layer = doc.data();
+                const date = layer.timestamp ? 
+                    new Date(layer.timestamp.toDate()).toLocaleDateString() : 'N/A';
+                const layerValue = (layer.pieces_remaining || 0) * (layer.cost_per_piece || 0);
                 
-                csv += `"${data.eggType}","${data.eggName || ''}",${data.crates || 0},${data.pieces || 0},` +
-                       `${data.pricePerCrate || 300},${totalValue},"${lastUpdated}"\n`;
+                csv += `"${layer.layer_id}","${date}",${layer.pieces_added},${layer.pieces_remaining},`;
+                csv += `${layer.cost_per_crate},${layer.cost_per_piece},${layerValue},"${layer.added_by_name}"\n`;
             });
             
-            // Create download link
+            // 创建下载链接
             const blob = new Blob([csv], { type: 'text/csv' });
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `inventory_${new Date().toISOString().split('T')[0]}.csv`;
+            a.download = `inventory_report_${new Date().toISOString().split('T')[0]}.csv`;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);

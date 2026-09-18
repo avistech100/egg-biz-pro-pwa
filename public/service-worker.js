@@ -1,4 +1,7 @@
-const CACHE_NAME = 'eggbiz-pro-v2';
+const CACHE_NAME = 'eggbiz-pro-v3';
+const OFFLINE_URL = '/offline.html';
+
+// 要缓存的资源
 const urlsToCache = [
   '/',
   '/index.html',
@@ -9,18 +12,17 @@ const urlsToCache = [
   '/src/js/offline-sync.js',
   '/src/js/ui.js',
   '/src/js/app.js',
-  '/src/js/modules/customers.js',
-  '/src/js/modules/debts.js',
+  '/src/js/modules/cash.js',
   '/src/js/modules/inventory.js',
   '/src/js/modules/reports.js',
   '/src/js/modules/settings.js',
-  '/src/js/modules/cash.js',
   'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css',
   'https://cdnjs.cloudflare.com/ajax/libs/toastr.js/latest/toastr.min.css',
-  'https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Roboto:wght@300;400;500&display=swap'
+  'https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Roboto:wght@300;400;500&display=swap',
+  'https://cdnjs.cloudflare.com/ajax/libs/toastr.js/latest/toastr.min.js'
 ];
 
-// Install Service Worker
+// 安装 Service Worker
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
@@ -32,7 +34,7 @@ self.addEventListener('install', event => {
   );
 });
 
-// Activate and clean old caches
+// 激活和清理旧缓存
 self.addEventListener('activate', event => {
   const cacheWhitelist = [CACHE_NAME];
   event.waitUntil(
@@ -40,26 +42,35 @@ self.addEventListener('activate', event => {
       return Promise.all(
         cacheNames.map(cacheName => {
           if (cacheWhitelist.indexOf(cacheName) === -1) {
+            console.log('Deleting old cache:', cacheName);
             return caches.delete(cacheName);
           }
         })
       );
-    }).then(() => self.clients.claim())
+    }).then(() => {
+      console.log('Service worker activated');
+      return self.clients.claim();
+    })
   );
 });
 
-// Network-first strategy for dynamic content
+// 获取请求
 self.addEventListener('fetch', event => {
-  // Don't cache API calls - use network first
+  // 跳过非 GET 请求
+  if (event.request.method !== 'GET') return;
+
+  // 跳过 Firebase 和 API 请求（使用网络优先）
   if (event.request.url.includes('/__/') || 
       event.request.url.includes('firebase') ||
-      event.request.url.includes('gstatic')) {
+      event.request.url.includes('gstatic') ||
+      event.request.url.includes('googleapis')) {
     event.respondWith(
       fetch(event.request)
         .catch(() => {
-          // If network fails and it's a Firebase request, return appropriate response
-          if (event.request.url.includes('firestore')) {
+          // 如果是 Firebase Firestore 请求，返回合适的离线响应
+          if (event.request.url.includes('firestore.googleapis.com')) {
             return new Response(JSON.stringify({
+              error: 'offline',
               message: 'You are offline. Data will sync when back online.'
             }), {
               headers: { 'Content-Type': 'application/json' }
@@ -71,7 +82,7 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Cache-first strategy for static assets
+  // 缓存优先策略用于静态资源
   event.respondWith(
     caches.match(event.request)
       .then(response => {
@@ -81,7 +92,7 @@ self.addEventListener('fetch', event => {
         
         return fetch(event.request)
           .then(response => {
-            // Don't cache if not successful
+            // 只缓存成功的响应
             if (!response || response.status !== 200 || response.type !== 'basic') {
               return response;
             }
@@ -95,7 +106,7 @@ self.addEventListener('fetch', event => {
             return response;
           })
           .catch(() => {
-            // Return offline page for HTML requests
+            // 如果是 HTML 请求，返回离线页面
             if (event.request.headers.get('accept').includes('text/html')) {
               return caches.match('/offline.html');
             }
@@ -104,109 +115,32 @@ self.addEventListener('fetch', event => {
   );
 });
 
-// Background sync for offline data
+// 后台同步
 self.addEventListener('sync', event => {
   if (event.tag === 'sync-offline-data') {
+    console.log('Background sync started');
     event.waitUntil(syncOfflineData());
   }
 });
 
-async function syncOfflineData() {
-  try {
-    const db = await openOfflineDatabase();
-    const offlineData = await getAllFromIndexedDB(db, 'offlineQueue');
-    
-    for (const data of offlineData) {
-      try {
-        // Send to server (you would implement this based on your backend)
-        await sendToServer(data);
-        await deleteFromIndexedDB(db, 'offlineQueue', data.id);
-      } catch (error) {
-        console.error('Sync failed for item:', data.id, error);
-      }
-    }
-    
-    // Notify clients that sync is complete
-    const clients = await self.clients.matchAll();
-    clients.forEach(client => {
-      client.postMessage({
-        type: 'SYNC_COMPLETE',
-        count: offlineData.length
-      });
-    });
-    
-  } catch (error) {
-    console.error('Sync failed:', error);
-  }
-}
-
-// IndexedDB helper functions
-function openOfflineDatabase() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('EggBizOfflineDB', 1);
-    
-    request.onupgradeneeded = (event) => {
-      const db = event.target.result;
-      
-      if (!db.objectStoreNames.contains('offlineQueue')) {
-        const store = db.createObjectStore('offlineQueue', { keyPath: 'id' });
-        store.createIndex('timestamp', 'timestamp', { unique: false });
-      }
-      
-      if (!db.objectStoreNames.contains('cache')) {
-        db.createObjectStore('cache', { keyPath: 'key' });
-      }
-    };
-    
-    request.onsuccess = (event) => resolve(event.target.result);
-    request.onerror = (event) => reject(event.target.error);
-  });
-}
-
-function getAllFromIndexedDB(db, storeName) {
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction([storeName], 'readonly');
-    const store = transaction.objectStore(storeName);
-    const request = store.getAll();
-    
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-function deleteFromIndexedDB(db, storeName, key) {
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction([storeName], 'readwrite');
-    const store = transaction.objectStore(storeName);
-    const request = store.delete(key);
-    
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
-  });
-}
-
-// Placeholder for sending data to server
-async function sendToServer(data) {
-  // Implement based on your backend
-  console.log('Sending to server:', data);
-  // Example: await fetch('/api/sync', { method: 'POST', body: JSON.stringify(data) });
-}
-
-// Push notification handling
+// 推送通知
 self.addEventListener('push', event => {
+  if (!event.data) return;
+  
+  const data = event.data.json();
   const options = {
-    body: event.data ? event.data.text() : 'New notification from EggBiz Pro',
+    body: data.body || 'New notification from EggBiz Pro',
     icon: '/src/images/icons/icon-72x72.png',
     badge: '/src/images/icons/icon-72x72.png',
     vibrate: [100, 50, 100],
     data: {
-      dateOfArrival: Date.now(),
-      primaryKey: 1
+      url: data.url || '/',
+      dateOfArrival: Date.now()
     },
     actions: [
       {
-        action: 'explore',
-        title: 'View Details',
+        action: 'view',
+        title: 'View',
         icon: '/src/images/icons/icon-72x72.png'
       },
       {
@@ -218,14 +152,18 @@ self.addEventListener('push', event => {
   };
 
   event.waitUntil(
-    self.registration.showNotification('EggBiz Pro', options)
+    self.registration.showNotification(data.title || 'EggBiz Pro', options)
   );
 });
 
+// 通知点击
 self.addEventListener('notificationclick', event => {
-  console.log('Notification click received.');
   event.notification.close();
-
+  
+  if (event.action === 'close') {
+    return;
+  }
+  
   event.waitUntil(
     clients.matchAll({type: 'window', includeUncontrolled: true})
       .then(windowClients => {
@@ -235,8 +173,37 @@ self.addEventListener('notificationclick', event => {
           }
         }
         if (clients.openWindow) {
-          return clients.openWindow('/');
+          return clients.openWindow(event.notification.data.url || '/');
         }
       })
   );
+});
+
+// 同步离线数据
+async function syncOfflineData() {
+  try {
+    console.log('Syncing offline data from service worker');
+    
+    // 通知所有客户端同步开始
+    const clients = await self.clients.matchAll();
+    clients.forEach(client => {
+      client.postMessage({
+        type: 'SYNC_STARTED',
+        timestamp: new Date().toISOString()
+      });
+    });
+    
+    // 注意：实际的同步逻辑在前端代码中实现
+    // Service Worker 主要负责触发同步
+    
+  } catch (error) {
+    console.error('Sync error:', error);
+  }
+}
+
+// 监听来自页面的消息
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });

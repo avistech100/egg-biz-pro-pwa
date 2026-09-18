@@ -8,42 +8,27 @@ class EggBusinessApp {
         this.initNetworkDetection();
         this.initServiceWorker();
         this.initNotifications();
-        this.checkAuthState();
         
-        // Initialize toastr
+        // 初始化 toastr
         toastr.options = {
             positionClass: 'toast-top-right',
             progressBar: true,
             timeOut: 3000,
-            extendedTimeOut: 1000
+            extendedTimeOut: 1000,
+            closeButton: true,
+            newestOnTop: true
         };
+        
+        console.log('EggBiz Pro initialized');
     }
 
     initEventListeners() {
-        // Login/Register buttons
+        // 登录按钮
         document.getElementById('loginBtn').addEventListener('click', () => this.handleLogin());
-        document.getElementById('registerBtn').addEventListener('click', () => this.handleRegister());
-        document.getElementById('showRegister').addEventListener('click', (e) => {
-            e.preventDefault();
-            this.toggleAuthForms();
-        });
-        document.getElementById('showLogin').addEventListener('click', (e) => {
-            e.preventDefault();
-            this.toggleAuthForms();
-        });
-
-        // Role selection
-        document.querySelectorAll('.role-option').forEach(option => {
-            option.addEventListener('click', () => {
-                document.querySelectorAll('.role-option').forEach(opt => 
-                    opt.classList.remove('selected'));
-                option.classList.add('selected');
-                document.getElementById('selectedRole').value = 
-                    option.getAttribute('data-role');
-            });
-        });
-
-        // App controls
+        
+        // 移除注册相关的事件监听器（无注册功能）
+        
+        // 应用控制
         document.getElementById('menuToggle').addEventListener('click', () => 
             this.toggleSidebar());
         document.getElementById('logoutBtn').addEventListener('click', () => 
@@ -55,7 +40,7 @@ class EggBusinessApp {
         document.getElementById('floatingBtn').addEventListener('click', () => 
             this.handleFloatingAction());
 
-        // Close sidebar when clicking outside
+        // 点击外部关闭侧边栏
         document.addEventListener('click', (event) => {
             const sidebar = document.getElementById('sidebar');
             const menuToggle = document.getElementById('menuToggle');
@@ -66,72 +51,73 @@ class EggBusinessApp {
                 this.toggleSidebar();
             }
         });
+        
+        // 键盘快捷键
+        document.addEventListener('keydown', (event) => {
+            // Ctrl+S for new sale
+            if ((event.ctrlKey || event.metaKey) && event.key === 's') {
+                event.preventDefault();
+                if (authManager && authManager.userRole === 'sales') {
+                    authManager.showNewSaleModal();
+                }
+            }
+            // Ctrl+I for inventory
+            if ((event.ctrlKey || event.metaKey) && event.key === 'i') {
+                event.preventDefault();
+                if (authManager && (authManager.userRole === 'admin' || authManager.userRole === 'manager')) {
+                    InventoryModule.loadInventoryModule();
+                }
+            }
+        });
     }
 
     async handleLogin() {
-        const email = document.getElementById('loginEmail').value;
+        const email = document.getElementById('loginEmail').value.trim();
         const password = document.getElementById('loginPassword').value;
         
         if (!email || !password) {
-            this.showAuthMessage('Please fill all fields', 'error');
+            this.showAuthMessage('Please enter email and password', 'error');
             return;
         }
 
-        const result = await authManager.login(email, password);
+        const loginBtn = document.getElementById('loginBtn');
+        const originalText = loginBtn.innerHTML;
         
-        if (result.success) {
-            this.showAuthMessage('Login successful!', 'success');
-            // Log activity
-            await db.collection('activities').add({
-                userId: result.user.uid,
-                action: 'login',
-                timestamp: firebase.firestore.FieldValue.serverTimestamp()
-            });
-        } else {
-            this.showAuthMessage(result.error, 'error');
-        }
-    }
-
-    async handleRegister() {
-        const name = document.getElementById('registerName').value;
-        const email = document.getElementById('registerEmail').value;
-        const password = document.getElementById('registerPassword').value;
-        const role = document.getElementById('selectedRole').value;
+        // 显示加载状态
+        loginBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Logging in...';
+        loginBtn.disabled = true;
         
-        if (!name || !email || !password) {
-            this.showAuthMessage('Please fill all fields', 'error');
-            return;
-        }
-
-        const result = await authManager.register(name, email, password, role);
-        
-        if (result.success) {
-            this.showAuthMessage('Registration successful!', 'success');
-        } else {
-            this.showAuthMessage(result.error, 'error');
+        try {
+            const result = await authManager.login(email, password);
+            
+            if (result.success) {
+                this.showAuthMessage('Login successful!', 'success');
+                toastr.success('Welcome back!');
+            } else {
+                this.showAuthMessage(result.error, 'error');
+                toastr.error(result.error);
+            }
+        } catch (error) {
+            this.showAuthMessage('Login failed. Please try again.', 'error');
+            toastr.error('Login failed');
+        } finally {
+            // 恢复按钮状态
+            loginBtn.innerHTML = originalText;
+            loginBtn.disabled = false;
         }
     }
 
     async handleLogout() {
-        const result = await authManager.logout();
-        if (result.success) {
-            toastr.success('Logged out successfully');
-        } else {
-            toastr.error('Logout failed: ' + result.error);
+        try {
+            const result = await authManager.logout();
+            if (result.success) {
+                // 登出成功已经在 authManager.logout() 中显示toast
+                // 这里不需要额外操作
+            }
+        } catch (error) {
+            console.error('Logout error:', error);
+            toastr.error('Logout failed');
         }
-    }
-
-    toggleAuthForms() {
-        const loginForm = document.getElementById('loginForm');
-        const registerForm = document.getElementById('registerForm');
-        const authMessage = document.getElementById('authMessage');
-        
-        loginForm.classList.toggle('hidden');
-        registerForm.classList.toggle('hidden');
-        authMessage.classList.add('hidden');
-        
-        // Clear messages
-        this.showAuthMessage('', '');
     }
 
     showAuthMessage(message, type) {
@@ -150,6 +136,11 @@ class EggBusinessApp {
         }
         
         authMessage.classList.remove('hidden');
+        
+        // 5秒后隐藏消息
+        setTimeout(() => {
+            authMessage.classList.add('hidden');
+        }, 5000);
     }
 
     toggleSidebar() {
@@ -161,7 +152,12 @@ class EggBusinessApp {
     }
 
     handleFloatingAction() {
-        // Show appropriate action based on user role
+        // 根据用户角色显示相应的操作
+        if (!authManager || !authManager.userRole) {
+            toastr.error('Please login first');
+            return;
+        }
+        
         const role = authManager.userRole;
         
         switch(role) {
@@ -169,10 +165,10 @@ class EggBusinessApp {
                 authManager.showNewSaleModal();
                 break;
             case 'manager':
-                authManager.showAddStockModal();
+                InventoryModule.showAddStockModal();
                 break;
             case 'admin':
-                SettingsModule.showAddUserModal();
+                authManager.showAddUserModal();
                 break;
             default:
                 authManager.showNewSaleModal();
@@ -180,60 +176,28 @@ class EggBusinessApp {
     }
 
     initNetworkDetection() {
-        const networkStatus = document.getElementById('networkStatus');
-        
         const updateNetworkStatus = () => {
+            if (offlineSyncManager) {
+                offlineSyncManager.updateNetworkStatus();
+            }
+            
+            // 显示网络状态变化通知
             if (navigator.onLine) {
-                networkStatus.className = 'network-status online';
-                networkStatus.innerHTML = '<i class="fas fa-wifi"></i> <span>Online</span>';
-                this.syncOfflineData();
+                toastr.info('You are back online');
+                // 自动同步离线数据
+                if (offlineSyncManager && offlineSyncManager.getQueueLength() > 0) {
+                    setTimeout(() => offlineSyncManager.syncOfflineData(), 1000);
+                }
             } else {
-                networkStatus.className = 'network-status offline';
-                networkStatus.innerHTML = '<i class="fas fa-wifi-slash"></i> <span>Offline</span>';
-                toastr.info('You are offline. Data will sync when back online.');
+                toastr.warning('You are offline. Changes will be saved locally.');
             }
         };
 
         window.addEventListener('online', updateNetworkStatus);
         window.addEventListener('offline', updateNetworkStatus);
+        
+        // 初始状态
         updateNetworkStatus();
-    }
-
-    async syncOfflineData() {
-        try {
-            // Check localStorage for offline data
-            const offlineQueue = JSON.parse(localStorage.getItem('offlineQueue') || '[]');
-            
-            if (offlineQueue.length > 0) {
-                toastr.info(`Syncing ${offlineQueue.length} offline records...`);
-                
-                for (const item of offlineQueue) {
-                    await this.syncSingleItem(item);
-                }
-                
-                // Clear offline queue
-                localStorage.removeItem('offlineQueue');
-                toastr.success('Offline data synced successfully!');
-            }
-        } catch (error) {
-            console.error('Error syncing offline data:', error);
-            toastr.error('Failed to sync some offline data');
-        }
-    }
-
-    async syncSingleItem(item) {
-        try {
-            // Add to appropriate Firestore collection
-            await db.collection(item.collection).add({
-                ...item.data,
-                synced: true,
-                offlineTimestamp: item.timestamp,
-                syncTimestamp: firebase.firestore.FieldValue.serverTimestamp()
-            });
-        } catch (error) {
-            console.error('Error syncing item:', error);
-            throw error;
-        }
     }
 
     initServiceWorker() {
@@ -241,14 +205,28 @@ class EggBusinessApp {
             window.addEventListener('load', () => {
                 navigator.serviceWorker.register('/service-worker.js')
                     .then(registration => {
-                        console.log('ServiceWorker registered:', registration);
+                        console.log('ServiceWorker registered:', registration.scope);
                         
-                        // Check for updates
+                        // 检查更新
                         registration.addEventListener('updatefound', () => {
                             const newWorker = registration.installing;
                             newWorker.addEventListener('statechange', () => {
                                 if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
                                     toastr.info('New version available! Refresh to update.');
+                                    
+                                    // 提供刷新按钮
+                                    const refreshToast = toastr.info('New version available!', {
+                                        closeButton: true,
+                                        timeOut: 0,
+                                        extendedTimeOut: 0,
+                                        tapToDismiss: false,
+                                        onclick: () => window.location.reload()
+                                    });
+                                    
+                                    // 添加刷新按钮
+                                    $(refreshToast).find('.toast-message').html(
+                                        'New version available! <button class="btn btn-sm btn-primary" style="margin-left: 10px;">Refresh Now</button>'
+                                    ).find('button').click(() => window.location.reload());
                                 }
                             });
                         });
@@ -263,22 +241,25 @@ class EggBusinessApp {
 
     initNotifications() {
         if ('Notification' in window) {
+            // 请求通知权限
             if (Notification.permission === 'default') {
-                // Don't request immediately, wait for user action
+                // 可以在用户执行某些操作时请求权限
+                // 例如：document.getElementById('enableNotifications').addEventListener('click', ...)
             }
-        }
-    }
-
-    async checkAuthState() {
-        // Check if user was previously logged in
-        const lastUser = localStorage.getItem('lastUser');
-        if (lastUser) {
-            // Auto-login could be implemented here
         }
     }
 }
 
-// Initialize the app when DOM is loaded
+// DOM加载完成后初始化应用
 document.addEventListener('DOMContentLoaded', () => {
     window.app = new EggBusinessApp();
+    
+    // 检查认证状态
+    firebase.auth().onAuthStateChanged((user) => {
+        if (!user) {
+            // 显示认证界面
+            document.getElementById('authContainer').style.display = 'flex';
+            document.getElementById('appContainer').style.display = 'none';
+        }
+    });
 });

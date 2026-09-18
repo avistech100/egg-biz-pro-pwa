@@ -25,3 +25,4 @@ db.enablePersistence()
 // Global variables
 let authManager = null;
 let dbManager = null;
+let offlineSyncManager = null;

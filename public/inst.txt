@@ -1,0 +1,269 @@
+You are an expert full-stack developer and tester. I will give you my existing Node.js inventory app source code. Your job: fix every bug and implement **all** the requirements below exactly, produce a complete working codebase (backend + frontend), and return the full code and deployment instructions. Do not skip steps, do not return fragments. Seed data and migrations must be included. At the end the system MUST show a final **Total Profit** summary (money spent on purchased stock vs total income after all stock sold). Use ₦ (Naira) as the currency everywhere.
+
+Deliverables required:
+
+* A complete Node.js project (backend + frontend) that runs locally and can be deployed. Include package.json, migrations, seeds, README with exact run commands.
+* Database schema (SQL or Mongo models), migration scripts, and a seed that creates the single default admin account (no registration).
+* Fully working frontend (React or similar) and backend (Express/Koa) code, with clear folder structure.
+* Tests: unit tests for core functions (profit calc, auth, offline queue), and integration tests for main flows.
+* Clear “how to test” checklist demonstrating acceptance criteria.
+
+Strict functional requirements (implement exactly):
+
+USERS & AUTH
+
+1. There MUST be exactly one Admin account by default (created by a seed). No registration feature anywhere. Remove any UI or backend route that allows public creation of admin/manager/sales.
+2. Admin can create Manager and Sales accounts. Manager can create only Sales accounts. Sales cannot create accounts.
+3. Admin and Manager creation flows must require: name, email, phone, role. Password must be set by admin/manager at creation or use secure password reset flow. Provide a change-password feature for the Admin only (and for Manager and Sales for their own accounts).
+4. Authentication must be secure
+5. Logout button must exist in the sidebar and top bar; logout must revoke client token/session and show a toast "Logout successful".
+
+PRICES & PERMISSIONS
+6. Prices MUST NOT be hardcoded anywhere. All configurable numeric values that may change must be read from the database. Implement a `settings` DB table/collection for:
+
+* selling_price_per_crate
+* selling_price_per_piece
+* cost_per_crate (purchase price when admin adds stock)
+* pieces_per_crate (default 30 but still in settings so it's not hardcoded)
+  Admin can update these settings via admin UI. Changing settings should update the system immediately.
+
+7. Sales personnel must NOT be able to edit prices. On sale UI they must see prices as read-only fields (pulled from DB). Attempting to change prices from the client must be validated and rejected server-side.
+8. Admin can set piece price and crate price via the Admin Settings UI. Manager can also change prices.
+
+STOCK & PURCHASES
+9. Provide one true “Add Stock” operation. Remove/merge any duplicate named endpoints like “Purchase Stock” that conflict. Add Stock must:
+
+* Accept crates or pieces quantity (if crates provided, convert to pieces: crates * pieces_per_crate).
+* Record cost_per_crate for that purchase (read from settings by default but allow override by Admin on add stock modal).
+* Update inventory counts (crates and pieces derived consistently).
+* Create an immutable “stock transaction” record with time, user, qty (pieces), cost, and reference.
+
+10. Adding stock must work offline (see OFFLINE section). Confirm buttons must succeed and show success toasts.
+11. Fix any “confirm” button that does nothing: all confirm buttons must call the correct API, show immediate UX feedback (loading state, success or failure toast) and update UI without full page reload.
+
+SALES FLOW & UI
+12. Sales can record sales in either crates or pieces. Sales UI must:
+- Show selling_price_per_crate and selling_price_per_piece read-only (from DB).
+- Allow entry of qty and payment method.
+- No “add customer” selection — only type a customer name text field (optional). Remove any customer creation dialog.
+- Confirm button must create a sale transaction and decrement inventory correctly.
+13. When sale is recorded:
+- Update the correct cash balance depending on payment method:
+* Cash at hand
+* Cash in wallet
+* (Total cash is sum of both)
+- Payment method selected in sale determines which cash counter is updated. Only Admin may directly edit cash balances later via Admin UI.
+14. Salespeople must only be able to view and manage their own sales. Manager can view all sales created by Sales under their account. Admin can view all sales across the system.
+15. Manager cannot edit or manage a sale they did not create. Enforce server-side role checks for every sale edit/delete attempt.
+
+CASH ACCOUNTS & EXPENSES
+16. Implement cash ledgers:
+- cash_at_hand
+- cash_in_wallet
+- total_cash = cash_at_hand + cash_in_wallet (always derived)
+Admin can transfer between accounts and edit balances. Manager or Sales cannot edit balances (except via permitted transactions like sales or expenses that affect balances).
+17. Expenses: when an expense is created, it must reduce the chosen cash account accordingly and be recorded as an expense transaction. The expense must affect total cash immediately and be visible in reports.
+
+INVENTORY MATH & PROFIT ANALYSIS
+18. Use pieces_per_crate (=30 from settings) across all calculations. Make sure conversions are consistent.
+19. Each stock purchase records cost_per_crate and compute cost_per_piece = cost_per_crate / pieces_per_crate for inventory valuation.
+20. Sale transaction uses FIFO cost accounting for cost of goods sold (COGS). Implement a simple FIFO layering so profit is calculated using the actual purchase cost of consumed stock, not a global average — this avoids wrong profit when multiple purchases at different costs exist.
+21. Provide Profit & Loss reports in three scopes:
+- Salesperson page: profit/loss for that salesperson (all his sales).
+- Manager page: aggregated profit/loss for all sales under that manager.
+- Admin page: aggregated profit/loss for all sales across the system.
+22. Profit/Loss report must show:
+- Total revenue (sum of sale prices).
+- Total COGS (sum of costs consumed per FIFO).
+- Total expenses.
+- Net profit = Total revenue – (COGS + Expenses).
+- Final Total Profit vs Total Spent on Stock (explicitly show: Total Spent on Stock, Total Revenue, Net Profit).
+- Filter by date ranges: daily, weekly, monthly, custom range.
+23. Reports must include both crate and piece calculations and reconciliation (show conversions and totals in both pieces and crates).
+
+UI & USABILITY
+24. Recent Activity: fix the "Recent Activity Error loading activities" bug. Ensure activity API returns the latest activities in a paginated, sortable table. Recent activity must show who performed action, type, reference, and timestamp. Admin can delete an activity if needed.
+25. Add Logout button in side menu and in top nav. UX pattern: on any action success show a toast: "Updated successfully", "Added successfully", "Login successfully", or an error toast on failure; then close modals automatically after success.
+26. Remove unnecessary features the developer knows won’t be implemented (clearly remove them from UI and backend routes).
+27. Sales page must list sales for the current user with quick filters (today, last 7 days, this month, custom). Manager page must show all sales under manager with same filters. Admin page must show all.
+28. Make the site responsive and fast:
+- Implement server-side pagination for large lists.
+- Add DB indexes where needed.
+- Debounce search and heavy UI actions.
+- Use async loading states and optimistic UI updates for responsive feel.
+29. Currency formatting: always display currency as `₦{amount.toLocaleString('en-NG')}` on frontend.
+
+OFFLINE & SYNC
+30. Implement offline-first capability for all users:
+- Sales and Add Stock operations must be possible offline from the client (use IndexedDB or localStorage queue).
+- Implement a client-side queue that stores transactions locally with timestamps, status (pending/synced), and unique local id.
+- When device regains connectivity, the client auto-syncs queued transactions to backend via authenticated API `/sync/transactions` and reconciles conflicts.
+- Backend must accept batched sync requests, validate, apply transactions atomically, and return mapping of local_id -> server_id and any conflict notices.
+- Ensure FIFO cost accounting works correctly with synced backlogged stock and sales (order of application matters).
+- Show sync status UI for pending items and success/failure per item with retry button.
+31. All operations done offline must be authenticated: the client must store token securely and include it when syncing.
+
+ERRORS & BUGS
+32. Fix the confirm button issue across the app. All confirm buttons must cause a visible result (success or error) and update correct data.
+33. Fix “add stock not working” and “sales button/page not working” bugs. Include automated tests covering these flows.
+34. Fix recent activity error and ensure the activity feed shows readable rows.
+
+ADMIN PRIVILEGES & DELETES
+35. Admin must be able to delete (soft delete with audit trail) any addable record: users, transactions, stock entries, expenses. Deletions must be recorded in activity logs with who deleted, and show a restore option for soft deletes.
+36. Manager must NOT be able to delete users or items — only Admin.
+
+API & ENDPOINT REQUIREMENTS
+37. Provide documented REST endpoints for:
+- Auth: /auth/login, /auth/logout, /auth/refresh
+- Users: /users (admin create), /users/:id (admin manage), /users/:id/change-password (self)
+- Settings: /settings (get), /settings (admin update)
+- Stock: /stock/add, /stock/list, /stock/transactions
+- Sales: /sales/create, /sales/list, /sales/:id
+- Cash: /cash/accounts, /cash/transfer, /cash/expenses
+- Reports: /reports/profit, /reports/sales
+- Sync: /sync/transactions (accept batched offline transactions)
+- Activity: /activity/list, /activity/:id/delete
+38. All endpoints must validate input, authorize roles, return consistent JSON responses (status, data, errors). Include OpenAPI (Swagger) spec or a clear API doc in the repo.
+
+TECHNICAL & ARCHITECTURAL RULES
+39. Use a relational DB (Postgres or MySQL) OR MongoDB. If relational DB chosen, provide SQL schema and migrations. Use an ORM (Sequelize/TypeORM/Prisma) for safety.
+40. The backend must implement FIFO inventory consumption for COGS. Provide clear code comments describing the FIFO algorithm and tests proving correctness.
+41. Do not load entire tables into memory for reporting — use DB aggregation queries where possible.
+42. Implement server-side logging and error handling. Return helpful error messages and HTTP codes.
+43. Unit test coverage must include profit calculation, FIFO consumption, and offline sync reconciliation logic.
+
+ACCEPTANCE TESTS (must pass)
+
+* [ ] Admin seed exists after migrations and can login.
+* [ ] Registration endpoints disabled; cannot create admin via public routes.
+* [ ] Admin can create Manager and Sales; Manager can create Sales only.
+* [ ] Sales UI shows prices read-only; server rejects any attempt to change sale price.
+* [ ] Adding stock via Add Stock works and updates inventory immediately; confirm button shows "Added successfully".
+* [ ] Sales can create sales offline; sync succeeds when online and inventory & cash reflect correct values.
+* [ ] Profit report shows Total Spent on Stock, Total Revenue, Total COGS, Total Expenses, Net Profit. Net Profit matches manual calculation using FIFO costs.
+* [ ] Recent Activity lists actions; no "Error loading activities".
+* [ ] Logout button logs out and shows "Logout successful".
+* [ ] Admin delete action soft-deletes and records activity with restore option.
+* [ ] Cash accounts update correctly when sales or expenses are created; only Admin can edit balances directly.
+* [ ] Tests for FIFO and profit calculations pass.
+
+EXACT PROFIT CALCULATION SPEC (must be implemented and used in reports):
+
+1. pieces_per_crate = settings.pieces_per_crate (default 30).
+2. On stock add: create a stock layer record with {layer_id, added_by, timestamp, pieces_added, cost_per_crate, cost_per_piece = cost_per_crate / pieces_per_crate}.
+3. On sale: when consuming N pieces, iterate FIFO through stock layers, consume pieces from earliest non-empty layer, compute COGS as sum(consumed_pieces * layer.cost_per_piece).
+4. Sale revenue = qty * (selling_price_per_crate or selling_price_per_piece) as read from settings at time of sale (but the sale stores the price used).
+5. Profit per sale = sale_revenue - COGS_for_that_sale.
+6. Reports sum revenues and COGS across selected period to compute net profit.
+7. Final Total Profit for a period = Total Revenue – (Total COGS + Total Expenses).
+8. Show figures in ₦ with proper formatting and a reconciliation table showing how many crates and pieces remain and their remaining valuation.
+
+OFFLINE SYNC CONTRACT (important)
+
+* Client sends: [{local_id, action_type: "sale"|"add_stock"|"expense", payload, created_at}...]
+* Server validates sequence (created_at order) and returns: [{local_id, server_id, status: "ok"|"error", message}]
+* Server must apply FIFO correctly even when older stock entries arrive later (use timestamps).
+* If conflict arises (e.g., sale exceeds available stock given other synced items), server returns error for that item and does NOT apply it; provide granular reason so client can retry or alert the user.
+
+UX MESSAGES & TOASTS
+
+* Success: "Added successfully", "Updated successfully", "Login successful", "Logout successful".
+* Error: friendly error messages with actionable text.
+* Loading states and disabled confirm while request pending.
+
+PERFORMANCE & SECURITY
+
+* Add DB indexes for common filters (sales.created_at, stock.layer_id, users.role).
+* Implement input sanitization and prevent SQL injection / NoSQL injection.
+* Use HTTPS in deployment instructions and secure env variables for secrets.
+
+FINAL NOTE
+
+* The repo must include a `seed` command that creates the default admin user and default settings (pieces_per_crate=30, example prices in ₦), and sample data for testing.
+* Provide a short runbook in README for how to: run migrations, seed admin, run dev server, run tests, and how to simulate an offline sale and sync it back.
+
+Now: produce the full fixed app and frontend implementing every above requirement, include tests and documentation. Do not output any extra explanations — just produce the full code and files in the repository structure as your response.
+
+
+---
+
+## **3. AS YOU SELL (crates or pieces), CALCULATE LIKE THIS**
+
+### **For crate sale:**
+
+```
+crate_revenue = qty_sold * selling_price_per_crate
+crate_cost     = qty_sold * cost_per_crate
+crate_profit   = crate_revenue - crate_cost
+```
+
+### **For piece sale:**
+
+```
+piece_revenue = qty_sold * selling_price_per_piece
+piece_cost     = qty_sold * cost_per_piece
+piece_profit   = piece_revenue - piece_cost
+```
+
+---
+
+## **4. KEEP RUNNING TOTAL**
+
+Every time a sale is made:
+
+```
+total_revenue += sale_revenue
+total_cost     += sale_cost
+total_profit   = total_revenue - total_cost
+```
+
+---
+
+# ⭐ **5. FINAL PROFIT WHEN ALL STOCK IS FINISHED**
+
+When total pieces sold reaches:
+
+```
+total_pieces_sold == total_pieces_bought
+```
+
+Then your final result is:
+
+```
+Final Total Profit = Total Revenue – Total Cost of Stock Bought
+```
+
+Which is the same as:
+
+```
+Final Total Profit = total_profit
+```
+
+---
+
+# 📌 **FULL FLOW IN ONE BLOCK (Copy & Use in Code)**
+
+```
+pieces_per_crate = 30
+cost_per_piece = cost_per_crate / pieces_per_crate
+
+total_pieces_bought = total_crates_bought * pieces_per_crate
+
+total_revenue = 0
+total_cost = 0
+
+When sale happens:
+    if sale_type == "crate":
+        sale_revenue = qty * selling_price_per_crate
+        sale_cost = qty * cost_per_crate
+    else:
+        sale_revenue = qty * selling_price_per_piece
+        sale_cost = qty * cost_per_piece
+
+    total_revenue += sale_revenue
+    total_cost += sale_cost
+
+final_total_profit = total_revenue - total_cost
+
+"
+22, do not hard code any change able data eg price, viewing price,
