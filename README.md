@@ -187,6 +187,8 @@ Your app will be live at `https://<YOUR_PROJECT_ID>.web.app`.
 * **Audited Transactions:** Every sale, stock batch, and cash transfer is permanently timestamped with the acting user's ID.
 
 ---
+<img width="1366" height="768" alt="image" src="https://github.com/user-attachments/assets/bb1901fe-963c-4c4d-b21c-9f182031535e" />
+
 
 ## 📄 License
 This project is licensed under the [MIT License](LICENSE).
